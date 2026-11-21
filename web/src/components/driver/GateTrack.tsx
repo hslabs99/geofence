@@ -239,9 +239,9 @@ function PhoneGateTrack({
   );
 }
 
-/** Same yellow/red marker the driver button shows. */
+/** Same yellow/red marker the driver button shows. Step 5 is the prompt to end the job. */
 export type CheckpointMark = {
-  step: 2 | 3 | 4;
+  step: 2 | 3 | 4 | 5;
   alert: 'yellow' | 'red' | null;
 } | null;
 
@@ -431,15 +431,32 @@ function GhostTruck() {
   );
 }
 
-function GhostStamp({ at, title }: { at: string | null; title: string }) {
-  const clock = at ? gateClock(at) : '';
-  const shown = clock && clock !== '--:--' ? clock : '';
+function GhostFenceStamp({
+  softAt,
+  hardAt,
+  verb,
+}: {
+  softAt: string | null;
+  hardAt: string | null;
+  verb: 'Entered' | 'Left';
+}) {
+  const line = (at: string | null, word: string, mark: string, tone: string) => {
+    const clock = at ? gateClock(at) : '';
+    const shown = clock && clock !== '--:--' ? clock : '';
+    if (!shown) return null;
+    return (
+      <span className={`block rounded bg-[#f3f5f7] px-0.5 text-[8px] font-bold leading-none tabular-nums ${tone}`} title={`${word} ${verb.toLowerCase()} the fence · ${at}`}>
+        {mark} {shown}
+      </span>
+    );
+  };
+  const soft = line(softAt, 'Soft', 'S', 'text-[#b54708]');
+  const hard = line(hardAt, 'Hard', 'H', 'text-[#3f6212]');
   return (
-    <span
-      className="relative z-[2] block text-center text-[9px] font-semibold tabular-nums leading-none text-[#667085]"
-      title={shown ? `${title} · ${at}` : undefined}
-    >
-      {shown ? <span className="rounded bg-[#f3f5f7] px-0.5">{shown}</span> : '\u00a0'}
+    <span className="relative z-[2] block text-center">
+      {soft}
+      {hard ? <span className={soft ? 'mt-0.5 block' : 'block'}>{hard}</span> : null}
+      {!soft && !hard ? '\u00a0' : null}
     </span>
   );
 }
@@ -461,33 +478,36 @@ function GhostTruckAt({ percent }: { percent: number | null }) {
 function GpsGhostCells({ ghost }: { ghost: GpsGhost }) {
   return (
     <>
-      <div className="relative flex h-7 items-center justify-center" aria-hidden="true">
+      <div className="relative flex min-h-7 items-center justify-center" aria-hidden="true">
         <GhostLine />
         <span className="relative z-[2] rounded bg-[#f3f5f7] px-0.5 text-[8px] font-bold uppercase tracking-wide text-[#667085]">GPS</span>
       </div>
-      <div className="relative h-7">
+      <div className="relative min-h-7">
         <GhostLine />
         {ghost.place === 'out' ? <GhostTruckAt percent={ghost.percent} /> : null}
       </div>
       <div
-        className="relative grid h-7 items-center border-2 border-transparent px-1.5"
+        className="relative grid min-h-7 items-center border-2 border-transparent px-1.5"
         style={{ gridTemplateColumns: POD_COLS }}
-        aria-label="GPS position. Driver taps do not move this truck."
+        aria-label="GPS position. Driver taps do not move this truck. Soft and hard fence times are stamped here."
       >
         <GhostLine />
-        <GhostStamp at={ghost.vineyardEnteredAt} title="GPS entered the vineyard fence" />
+        <GhostFenceStamp softAt={ghost.vineyardEnter.softAt} hardAt={ghost.vineyardEnter.hardAt} verb="Entered" />
         <div className="relative z-[2] flex justify-center">{ghost.place === 'vineyard' ? <GhostTruck /> : null}</div>
-        <GhostStamp at={ghost.vineyardLeftAt} title="GPS left the vineyard fence" />
+        <GhostFenceStamp softAt={ghost.vineyardLeave.softAt} hardAt={ghost.vineyardLeave.hardAt} verb="Left" />
       </div>
-      <div className="relative h-7">
+      <div className="relative min-h-7">
         <GhostLine />
         {ghost.place === 'back' ? <GhostTruckAt percent={ghost.percent} /> : null}
       </div>
-      <div className="relative grid h-7 items-center border-2 border-transparent px-1.5" style={{ gridTemplateColumns: POD_COLS }}>
+      <div className="relative grid min-h-7 items-center border-2 border-transparent px-1.5" style={{ gridTemplateColumns: POD_COLS }}>
         <GhostLine />
-        <GhostStamp at={ghost.wineryEnteredAt} title="GPS entered the winery fence" />
+        <GhostFenceStamp softAt={ghost.wineryEnter.softAt} hardAt={ghost.wineryEnter.hardAt} verb="Entered" />
         <div className="relative z-[2] flex justify-center">{ghost.place === 'winery' ? <GhostTruck /> : null}</div>
-        <span />
+        <div className="relative z-[2] flex flex-col items-center">
+          {ghost.place === 'away' ? <GhostTruck /> : null}
+          <GhostFenceStamp softAt={ghost.wineryLeave.softAt} hardAt={ghost.wineryLeave.hardAt} verb="Left" />
+        </div>
       </div>
     </>
   );
@@ -514,7 +534,7 @@ function LiveGateTrack({
   const done = completedGateCount(job);
   const stage = truckStage(done);
   const eta = done === 3 ? wineryArrivalEta(job) : null;
-  const alertFor = (step: 2 | 3 | 4) => (checkpoint?.step === step ? checkpoint.alert : null);
+  const alertFor = (step: 2 | 3 | 4 | 5) => (checkpoint?.step === step ? checkpoint.alert : null);
   const outMeters = journey?.outMeters ?? null;
   const backMeters = journey?.backMeters ?? null;
   const outPercent = journey?.active === 'out' && outMeters != null ? journeyPercent(outMeters, journey.remaining) : null;
@@ -620,7 +640,7 @@ function LiveGateTrack({
                 </div>
               )}
             </div>
-            <LiveGateDot job={job} step={5} alert={null} eta={eta} />
+            <LiveGateDot job={job} step={5} alert={alertFor(5)} eta={eta} />
           </div>
         </div>
         {ghost ? <GpsGhostCells ghost={ghost} /> : null}

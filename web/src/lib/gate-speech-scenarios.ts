@@ -127,6 +127,15 @@ export const GATE_SPEECH_SCENARIOS = [
     place: 'You are within the winery',
     speech: 'You are within the winery',
   },
+  {
+    key: 'red-5',
+    alert: 'red',
+    step: 5,
+    label: 'Red step 5',
+    place: 'You have left the winery',
+    speech: 'You have left the winery. End the job.',
+    note: 'Played when the truck leaves the winery soft fence after arriving, so the driver ends the job.',
+  },
 ] as const;
 
 export type GateSpeechScenario = (typeof GATE_SPEECH_SCENARIOS)[number];
@@ -187,9 +196,9 @@ export function parseGapSeconds(value: number): number {
   return value;
 }
 
-/** Amber is the soft (yellow) marker. Red step 3 speaks only for a real vineyard exit. */
+/** Amber is the soft (yellow) marker. Red step 3 and red step 5 speak only for a real fence exit. */
 export function gateSpeechKey(
-  step: 2 | 3 | 4 | null | undefined,
+  step: 2 | 3 | 4 | 5 | null | undefined,
   alert: 'yellow' | 'red' | null | undefined,
   remind = false,
 ): GateSpeechKey | null {

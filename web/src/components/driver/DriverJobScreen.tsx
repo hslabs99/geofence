@@ -17,12 +17,13 @@ export type DriverScreenMode = 'control' | 'watch' | null;
 const MAP_PIN =
   'M12 0C7.6 0 4 3.4 4 7.6 4 12.8 12 22 12 22s8-9.2 8-14.4C20 3.4 16.4 0 12 0zm0 10.6a3 3 0 1 1 0-6 3 3 0 0 1 0 6z';
 
-function ProximityMark({ kind, reminded }: { kind: 'yellow' | 'red'; reminded?: boolean }) {
-  const title = kind === 'yellow'
-    ? 'Close to the fence. Tap as you cross.'
-    : reminded
-      ? 'Tap depart. You are heading back to the winery.'
-      : 'Tap now. The fence crossing has already happened.';
+function ProximityMark({ kind, reminded, title: titleOverride }: { kind: 'yellow' | 'red'; reminded?: boolean; title?: string }) {
+  const title = titleOverride
+    ?? (kind === 'yellow'
+      ? 'Close to the fence. Tap as you cross.'
+      : reminded
+        ? 'Tap depart. You are heading back to the winery.'
+        : 'Tap now. The fence crossing has already happened.');
   if (kind === 'red') {
     return (
       <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center" title={title} aria-label={title}>
@@ -566,7 +567,7 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
         <>
           <JobDetails job={job} />
           <GateTrack job={job} travelMeters={travelMeters} journey={journey} />
-          {done === 1 || done === 2 || done === 3 ? (
+          {done === 1 || done === 2 || done === 3 || done === 4 ? (
             <ApproachMeters
               reading={approach.reading}
               loading={approach.loading}
@@ -599,9 +600,11 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
               const marker = active ? approach.reading?.proximity : null;
               const crossed = active && marker === 'red' ? approach.reading?.crossedAt : null;
               const crossedLabel = crossed
-                ? gate.step === 3
-                  ? `GPS left the fence at ${gateClock(crossed)}`
-                  : `GPS entered the fence at ${gateClock(crossed)}`
+                ? gate.step === 5
+                  ? `Left the winery at ${gateClock(crossed)}. End the job.`
+                  : gate.step === 3
+                    ? `GPS left the fence at ${gateClock(crossed)}`
+                    : `GPS entered the fence at ${gateClock(crossed)}`
                 : null;
               return (
                 <button
@@ -636,7 +639,11 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
                     </span>
                   ) : null}
                   {marker === 'yellow' || marker === 'red' ? (
-                    <ProximityMark kind={marker} reminded={approach.reading?.remind === true} />
+                    <ProximityMark
+                      kind={marker}
+                      reminded={approach.reading?.remind === true}
+                      title={gate.step === 5 && marker === 'red' ? 'You have left the winery. End the job.' : undefined}
+                    />
                   ) : null}
                 </button>
               );

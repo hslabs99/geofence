@@ -195,13 +195,17 @@ function manualLabels(job: DriverJob): string[] {
 }
 
 function checkpointText(
-  step: 2 | 3 | 4 | null,
+  step: 2 | 3 | 4 | 5 | null,
   alert: 'yellow' | 'red' | null,
   crossedAt: string | null,
   remind: boolean,
 ): string | null {
   if (step == null || alert == null) return null;
   if (alert === 'yellow') return `Soft alert · close to the ${step === 4 ? 'winery' : 'vineyard'}`;
+  if (step === 5) {
+    const clock = gateClock(crossedAt);
+    return clock === '--:--' ? 'Left the winery · end the job' : `Left the winery · end the job · ${clock}`;
+  }
   if (step === 3 && remind) return 'Hard alert · heading to the winery';
   if (step === 3) {
     const clock = gateClock(crossedAt);
@@ -567,6 +571,7 @@ export default function RealTimeJobs() {
         Steps 2 and 3 sit inside the vineyard wheel, with a clock for how long the truck has been there.
         Steps 4 and 5 sit inside the winery wheel.
         On the road to the vineyard, the truck steps along in 20% increments of the gap from its location at job start to the vineyard fence. On the road back, it uses the gap between the vineyard fence and the winery fence. Soft and hard marks match the alert on the driver button.
+        The grey GPS truck follows the fences on its own. A soft crossing and a hard crossing are both stamped on that line. After the truck leaves the vineyard, including a soft visit, it sits on the road between the vineyard and the winery. Leaving the winery fence after arriving prompts End job.
         A recorded tap is Hard inside the fence, Soft inside the soft band, and Manual only when the truck is outside the soft fence as well.
         The clock in the circle is the button tap. The clock under Soft or Hard is the GPS time for that fence. Hover the gate to see the soft time, the hard time, and the gap.
         Step 1 shows the day and date the job started. Each row shows the last GPS point received for that truck. Once the job has finished, that time stops at the end of the job, so a later ping on the same truck does not move it. Current location opens the latest stored fix for that IMEI in a new Google Maps tab, including when the job has not started. The ring at the top right counts down to the next refresh. Refresh now loads the list immediately.

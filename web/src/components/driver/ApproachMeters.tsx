@@ -6,7 +6,7 @@ const POLL_MS = 30_000;
 
 export type ApproachReading = {
   active?: boolean;
-  step?: 2 | 3 | 4;
+  step?: 2 | 3 | 4 | 5;
   target?: 'vineyard' | 'winery';
   fence?: string | null;
   truck?: string;
@@ -23,9 +23,9 @@ export type ApproachReading = {
   error?: string;
 };
 
-/** Polls the next gate's fence distance. Active for the vineyard arrival, vineyard departure, and winery arrival. */
+/** Polls the next gate's fence distance. Active through the winery arrival and the leave that should end the job. */
 export function useJobApproach(jobId: number, done: number) {
-  const watching = done === 1 || done === 2 || done === 3;
+  const watching = done === 1 || done === 2 || done === 3 || done === 4;
   const [reading, setReading] = useState<ApproachReading | null>(null);
   const [loading, setLoading] = useState(watching);
   const [pollMs, setPollMs] = useState(POLL_MS);
@@ -81,6 +81,12 @@ export default function ApproachMeters({
   }
 
   const leaving = reading?.step === 3;
+  const ending = reading?.step === 5;
+  const onSite =
+    ending &&
+    typeof reading?.meters === 'number' &&
+    typeof reading?.limitMeters === 'number' &&
+    reading.meters <= reading.limitMeters;
   const place = reading?.target === 'winery' ? 'winery' : 'vineyard';
   const meters = typeof reading?.meters === 'number' ? reading.meters.toLocaleString('en-NZ') : null;
   const trip =
@@ -94,7 +100,7 @@ export default function ApproachMeters({
     <div className="mx-4 mb-2 rounded-2xl bg-white px-4 py-2.5 shadow-[0_1px_2px_rgba(16,24,40,0.06)]">
       <div className="flex items-center justify-between gap-3">
         <p className="min-w-0 text-xs font-medium uppercase tracking-wide text-[#667085]">
-          {leaving ? 'From the vineyard fence' : `To the ${place} fence`}
+          {ending ? 'From the winery fence' : leaving ? 'From the vineyard fence' : `To the ${place} fence`}
         </p>
         {corner}
       </div>
@@ -102,9 +108,9 @@ export default function ApproachMeters({
         <p className="mt-1 text-base text-[#667085]">Checking the latest location…</p>
       ) : reading?.error ? (
         <p className="mt-1 text-base text-[#b42318]">{reading.error}</p>
-      ) : reading?.inside ? (
-        <p className={`mt-1 text-2xl font-semibold ${leaving ? 'text-[#b54708]' : 'text-[#1f9d55]'}`}>
-          {leaving ? 'Still inside' : 'At the fence'}
+      ) : onSite || reading?.inside ? (
+        <p className={`mt-1 text-2xl font-semibold ${leaving || ending ? 'text-[#b54708]' : 'text-[#1f9d55]'}`}>
+          {ending ? 'Still at the winery' : leaving ? 'Still inside' : 'At the fence'}
         </p>
       ) : (
         <p className="mt-1 text-2xl font-semibold tabular-nums text-[#1c2430]">
@@ -113,13 +119,21 @@ export default function ApproachMeters({
       )}
       {!loading && !reading?.error && (
         <p className="mt-1 text-sm text-[#475467]">
-          {reading?.inside
-            ? leaving
-              ? 'Leave the vineyard before tapping depart.'
-              : 'The latest fix is on or inside the fence.'
-            : leaving
-              ? `Outside the edge of ${reading?.fence || place}.`
-              : `Remaining to the edge of ${reading?.fence || place}.${trip ? ` ${trip}` : ''}`}
+          {onSite
+            ? 'Inside the soft fence. End the job when you leave.'
+            : reading?.inside
+              ? leaving
+                ? 'Leave the vineyard before tapping depart.'
+                : 'The latest fix is on or inside the fence.'
+              : ending && reading?.proximity === 'red'
+                ? 'You have left the winery. End the job.'
+                : ending
+                  ? typeof reading?.meters === 'number'
+                    ? `Outside the edge of ${reading.fence || 'the winery'}.`
+                    : 'No GPS fix for this truck.'
+                  : leaving
+                    ? `Outside the edge of ${reading?.fence || place}.`
+                    : `Remaining to the edge of ${reading?.fence || place}.${trip ? ` ${trip}` : ''}`}
         </p>
       )}
     </div>

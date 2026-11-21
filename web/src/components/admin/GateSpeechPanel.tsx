@@ -31,7 +31,7 @@ import {
 type Clip = {
   key: GateSpeechKey;
   alert: 'amber' | 'red';
-  step: 2 | 3 | 4;
+  step: 2 | 3 | 4 | 5;
   label: string;
   place: string;
   note: string | null;

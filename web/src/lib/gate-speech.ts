@@ -193,12 +193,24 @@ async function seedGateSpeech(): Promise<void> {
   );
 
   for (const row of GATE_SPEECH_SCENARIOS) {
-    await execute(
+    const inserted = await execute(
       `INSERT INTO tbl_gate_speech (scenario, speech_text)
        VALUES ($1, $2)
        ON CONFLICT (scenario) DO NOTHING`,
       [row.key, row.speech],
     );
+    if (row.key === 'red-5' && inserted > 0) {
+      await execute(
+        `UPDATE tbl_gate_speech AS dest
+         SET chime = src.chime,
+             sound = src.sound,
+             play_count = src.play_count,
+             gap_seconds = src.gap_seconds
+         FROM tbl_gate_speech AS src
+         WHERE dest.scenario = 'red-5'
+           AND src.scenario = 'red-3'`,
+      );
+    }
   }
 }
 

@@ -140,7 +140,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const column = STEP_COLUMN[step as keyof typeof STEP_COLUMN];
     const manualColumn = step === 2 ? 'step_2_manual' : step === 3 ? 'step_3_manual' : step === 4 ? 'step_4_manual' : null;
     const fenceColumn = step === 2 ? 'step_2_fence' : step === 3 ? 'step_3_fence' : step === 4 ? 'step_4_fence' : null;
-    const fenceKind = reading
+    const fenceKind = reading && reading.step !== 5
       ? gateFenceKind({
           step: reading.step,
           meters: reading.meters,

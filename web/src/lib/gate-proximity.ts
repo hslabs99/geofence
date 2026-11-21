@@ -9,7 +9,7 @@ export const START_AWAY_WARNING =
 const COORD = `^-?[0-9]+(\\.[0-9]+)?,-?[0-9]+(\\.[0-9]+)?$`;
 
 export type GateProximity = {
-  step: 2 | 3 | 4;
+  step: 2 | 3 | 4 | 5;
   target: 'vineyard' | 'winery';
   fence: string | null;
   meters: number | null;
@@ -36,14 +36,14 @@ type FixRow = {
   meters: number | null;
 };
 
-function fenceFor(job: DriverJob, step: 2 | 3 | 4): { target: 'vineyard' | 'winery'; fence: string } {
-  const target = step === 4 ? 'winery' : 'vineyard';
+function fenceFor(job: DriverJob, step: 2 | 3 | 4 | 5): { target: 'vineyard' | 'winery'; fence: string } {
+  const target = step === 4 || step === 5 ? 'winery' : 'vineyard';
   const fence = (target === 'vineyard' ? job.vineyard_geo_fence || job.vineyard_name : job.winery_geo_fence || job.winery_name)?.trim() || '';
   return { target, fence };
 }
 
-function sinceFor(job: DriverJob, step: 2 | 3 | 4): string {
-  const stamp = step === 4 ? job.step_3_click : job.step_1_click;
+function sinceFor(job: DriverJob, step: 2 | 3 | 4 | 5): string {
+  const stamp = step === 5 ? job.step_4_click : step === 4 ? job.step_3_click : job.step_1_click;
   return stamp?.trim() ?? '';
 }
 
@@ -315,22 +315,40 @@ export function vineyardDeparture(input: {
   return NO_DEPARTURE;
 }
 
+/** Soft-band and hard-polygon GPS times for one fence crossing. */
+export type GpsFenceTimes = {
+  softAt: string | null;
+  hardAt: string | null;
+};
+
 /** Where the GPS track sits on the live board. Driver taps do not move this. */
 export type GpsGhost = {
-  place: 'out' | 'vineyard' | 'back' | 'winery';
-  /** Share of the active road already covered. Empty while the fix is inside a place. */
+  place: 'out' | 'vineyard' | 'back' | 'winery' | 'away';
+  /** Share of the active road already covered. Empty while the fix is inside a place, or after the winery. */
   percent: number | null;
-  vineyardEnteredAt: string | null;
-  vineyardLeftAt: string | null;
-  wineryEnteredAt: string | null;
+  vineyardEnter: GpsFenceTimes;
+  vineyardLeave: GpsFenceTimes;
+  wineryEnter: GpsFenceTimes;
+  wineryLeave: GpsFenceTimes;
 };
+
+function fenceTimes(): GpsFenceTimes {
+  return { softAt: null, hardAt: null };
+}
+
+function sameFix(left: DepartureFix | undefined, meters: number | null, at: string | null, which: 'vineyard' | 'winery'): boolean {
+  if (!left) return false;
+  const stored = which === 'vineyard' ? left.vineyardMeters : left.wineryMeters;
+  return stored === meters && clockOf(left) === (at ?? '');
+}
 
 /**
  * GPS-only place for one job.
- * Inside the vineyard polygon sits in the vineyard. After that visit, the return road
- * runs until the winery polygon. Before the first vineyard entry, the truck is on the road out.
- * The winery entry time is the first fix inside the winery after the vineyard exit.
- * Once that fence is passed, the truck stays in the winery. A later sample outside the polygon does not put it back on the road.
+ * The soft band and the hard polygon are both visits. A soft arrival sits in the place,
+ * and leaving that band is the departure. Before the first vineyard visit the truck is on
+ * the road out. After it leaves, the return road runs until the winery band. Leaving the
+ * winery band parks the truck on the end-job side. The winery at the start of the job is
+ * not an arrival. Driver taps do not move this.
  */
 export function gpsGhostFromFixes(input: {
   fixes: DepartureFix[];
@@ -340,63 +358,138 @@ export function gpsGhostFromFixes(input: {
   outMeters: number | null;
   /** Metres from the vineyard fence to the winery fence. */
   backMeters: number | null;
+  /** Soft band around each fence. The same distance the driver buttons use. */
+  limitMeters: number;
   latestAt?: string | null;
 }): GpsGhost {
-  let vineyardEnteredAt: string | null = null;
-  let vineyardLeftAt: string | null = null;
-  let wineryEnteredAt: string | null = null;
-  let seenVineyard = false;
-  let prevVineyard = false;
-  let departed = false;
-
-  for (const fix of input.fixes) {
-    const at = clockOf(fix) || null;
-    if (fix.vineyardMeters != null) {
-      const inVineyard = fix.vineyardMeters === 0;
-      if (inVineyard) {
-        if (!vineyardEnteredAt) vineyardEnteredAt = at;
-        seenVineyard = true;
-        vineyardLeftAt = null;
-        wineryEnteredAt = null;
-        departed = false;
-      } else if (prevVineyard) {
-        vineyardLeftAt = at;
-        departed = true;
-      }
-      prevVineyard = inVineyard;
-    }
-    if (departed && fix.wineryMeters === 0 && !wineryEnteredAt) wineryEnteredAt = at;
-  }
-
-  const inVineyard = input.vineyardMeters === 0;
-  const inWinery = input.wineryMeters === 0;
-  if (inVineyard) seenVineyard = true;
-
-  let place: GpsGhost['place'];
-  if (inVineyard) place = 'vineyard';
-  else if (wineryEnteredAt || (seenVineyard && inWinery)) place = 'winery';
-  else if (seenVineyard) place = 'back';
-  else place = 'out';
-
+  const vineyardEnter = fenceTimes();
+  const vineyardLeave = fenceTimes();
+  const wineryEnter = fenceTimes();
+  const wineryLeave = fenceTimes();
+  const samples = input.fixes.slice();
   const latestAt = input.latestAt?.trim() || null;
-  if (place === 'vineyard') {
-    vineyardLeftAt = null;
-    wineryEnteredAt = null;
-    if (!vineyardEnteredAt) vineyardEnteredAt = latestAt;
-  } else if (place === 'back' && !vineyardLeftAt) {
-    vineyardLeftAt = latestAt;
-  } else if (place === 'winery' && !wineryEnteredAt) {
-    wineryEnteredAt = latestAt;
+  const last = samples[samples.length - 1];
+  if (
+    (input.vineyardMeters != null || input.wineryMeters != null) &&
+    (!sameFix(last, input.vineyardMeters, latestAt, 'vineyard') || !sameFix(last, input.wineryMeters, latestAt, 'winery'))
+  ) {
+    samples.push({
+      gpstimeNz: latestAt,
+      polltime: null,
+      vineyardMeters: input.vineyardMeters,
+      wineryMeters: input.wineryMeters,
+    });
   }
 
-  const remaining = place === 'out' ? input.vineyardMeters : place === 'back' ? input.wineryMeters : null;
-  const total = place === 'out' ? input.outMeters : place === 'back' ? input.backMeters : null;
+  let phase: GpsGhost['place'] = 'out';
+  let prevVineSoft = false;
+  let prevVineHard = false;
+  let prevWineSoft = false;
+  let prevWineHard = false;
+  let wineryVisited = false;
+
+  for (const fix of samples) {
+    const at = clockOf(fix) || null;
+    if (!wineryVisited && fix.vineyardMeters != null) {
+      const inSoft = fix.vineyardMeters <= input.limitMeters;
+      const inHard = fix.vineyardMeters === 0;
+      if (inSoft) {
+        phase = 'vineyard';
+        if (!vineyardEnter.softAt) vineyardEnter.softAt = at;
+        vineyardLeave.softAt = null;
+      } else if (prevVineSoft) {
+        phase = 'back';
+        vineyardLeave.softAt = at;
+      }
+      if (inHard) {
+        if (!vineyardEnter.hardAt) vineyardEnter.hardAt = at;
+        vineyardLeave.hardAt = null;
+      } else if (prevVineHard) {
+        vineyardLeave.hardAt = at;
+      }
+      prevVineSoft = inSoft;
+      prevVineHard = inHard;
+    }
+
+    if ((phase === 'back' || phase === 'winery' || phase === 'away') && fix.wineryMeters != null) {
+      const inSoft = fix.wineryMeters <= input.limitMeters;
+      const inHard = fix.wineryMeters === 0;
+      if (inSoft) {
+        phase = 'winery';
+        wineryVisited = true;
+        if (!wineryEnter.softAt) wineryEnter.softAt = at;
+        wineryLeave.softAt = null;
+      } else if (prevWineSoft) {
+        phase = 'away';
+        wineryLeave.softAt = at;
+      }
+      if (inHard) {
+        if (!wineryEnter.hardAt) wineryEnter.hardAt = at;
+        wineryLeave.hardAt = null;
+      } else if (prevWineHard) {
+        wineryLeave.hardAt = at;
+      }
+      prevWineSoft = inSoft;
+      prevWineHard = inHard;
+    }
+  }
+
+  const remaining = phase === 'out' ? input.vineyardMeters : phase === 'back' ? input.wineryMeters : null;
+  const total = phase === 'out' ? input.outMeters : phase === 'back' ? input.backMeters : null;
   const percent =
     remaining == null || total == null || total <= 0
       ? null
       : Math.min(100, Math.max(0, Math.round((1 - remaining / total) * 100)));
 
-  return { place, percent, vineyardEnteredAt, vineyardLeftAt, wineryEnteredAt };
+  return { place: phase, percent, vineyardEnter, vineyardLeave, wineryEnter, wineryLeave };
+}
+
+/**
+ * End-job marker after a winery arrival.
+ * A soft or hard arrival goes red on the first later fix outside the soft band.
+ * Parking in the soft band, including just outside the polygon, stays quiet.
+ * A manual arrival that never enters the band stays quiet until a later visit does.
+ * The winery stop at the start of the job is not this leave.
+ */
+export function wineryFinish(input: {
+  step4At: string;
+  step4Fence: GateFenceKind | null;
+  limitMeters: number;
+  fixes: DepartureFix[];
+  latestMeters?: number | null;
+  latestAt?: string | null;
+}): VineyardDeparture {
+  const tap = input.step4At.trim();
+  const samples = input.fixes.slice();
+  const latestAt = input.latestAt?.trim() || null;
+  if (input.latestMeters != null && !sameFix(samples[samples.length - 1], input.latestMeters, latestAt, 'winery')) {
+    samples.push({
+      gpstimeNz: latestAt,
+      polltime: null,
+      vineyardMeters: null,
+      wineryMeters: input.latestMeters,
+    });
+  }
+
+  let seenInside = input.step4Fence === 'soft' || input.step4Fence === 'hard';
+  let leftAt: string | null = null;
+  for (const fix of samples) {
+    if (fix.wineryMeters == null) continue;
+    const clock = clockOf(fix);
+    if (tap && (clock === '' || clock <= tap)) continue;
+    const inBand = fix.wineryMeters <= input.limitMeters;
+    if (inBand) {
+      seenInside = true;
+      leftAt = null;
+      continue;
+    }
+    if (seenInside && leftAt == null) leftAt = clock || null;
+  }
+
+  const latest = [...samples].reverse().find((fix) => fix.wineryMeters != null);
+  const meters = input.latestMeters ?? latest?.wineryMeters ?? null;
+  if (!seenInside || meters == null || meters <= input.limitMeters) return NO_DEPARTURE;
+  return { proximity: 'red', crossedAt: leftAt ?? latestAt, remind: false };
 }
 
 type DepartureJob = {
@@ -568,8 +661,47 @@ async function readDepartureProximity(job: DriverJob, fence: string, limitMeters
   };
 }
 
-/** Distance and fence-transition marker for one gate. Step 4 always uses the winery fence. */
-export async function readStepProximity(job: DriverJob, step: 2 | 3 | 4): Promise<GateProximity> {
+/** Red once the truck has left the winery soft band after the stage 4 arrival. */
+async function readFinishProximity(job: DriverJob, fence: string, limitMeters: number): Promise<GateProximity> {
+  const tracks = await loadDepartureFixes([
+    {
+      id: job.id,
+      imei: job.imei?.trim() || '',
+      truck: job.truck_id?.trim() || '',
+      since: job.step_1_click?.trim() ?? '',
+      until: '',
+      vineyardFence: (job.vineyard_geo_fence || job.vineyard_name)?.trim() || '',
+      wineryFence: fence,
+    },
+  ]);
+  const fixes = tracks.get(job.id) ?? [];
+  const finish = wineryFinish({
+    step4At: job.step_4_click?.trim() ?? '',
+    step4Fence: job.step_4_fence,
+    limitMeters,
+    fixes,
+  });
+  const latest = [...fixes].reverse().find((fix) => fix.wineryMeters != null) ?? null;
+  const meters = latest?.wineryMeters ?? null;
+  return {
+    step: 5,
+    target: 'winery',
+    fence,
+    meters,
+    inside: meters === 0,
+    beenInside: fixes.some((fix) => fix.wineryMeters === 0) || job.step_4_fence === 'hard',
+    proximity: finish.proximity,
+    crossedAt: finish.crossedAt,
+    remind: false,
+    limitMeters,
+    gpstimeNz: latest?.gpstimeNz ?? null,
+    fetchedAt: latest?.polltime ?? null,
+    warning: null,
+  };
+}
+
+/** Distance and fence-transition marker for one gate. Step 4 and step 5 use the winery fence. */
+export async function readStepProximity(job: DriverJob, step: 2 | 3 | 4 | 5): Promise<GateProximity> {
   const settings = await loadCurrentLocationSettings();
   const { target, fence } = fenceFor(job, step);
   const limitMeters = settings.confirmAwayMeters;
@@ -587,9 +719,10 @@ export async function readStepProximity(job: DriverJob, step: 2 | 3 | 4): Promis
       limitMeters,
       gpstimeNz: null,
       fetchedAt: null,
-      warning: warningFor(step, target, '', null, false, false, limitMeters),
+      warning: step === 5 ? null : warningFor(step, target, '', null, false, false, limitMeters),
     };
   }
+  if (step === 5) return readFinishProximity(job, fence, limitMeters);
   if (step === 3) return readDepartureProximity(job, fence, limitMeters);
   const fixes = await fixesSince(job.imei?.trim() || '', job.truck_id?.trim() || '', fence, sinceFor(job, step));
   return readingFromFixes(step, target, fence, limitMeters, fixes);
@@ -690,10 +823,10 @@ export async function readJobLegs(
   return { outMeters, backMeters: metersOf(rows[0]?.back_meters) };
 }
 
-/** Proximity for whichever of gates 2, 3, or 4 is the next click. */
+/** Proximity for whichever of gates 2, 3, 4, or 5 is the next click. */
 export async function readNextGateProximity(job: DriverJob): Promise<GateProximity | null> {
   const done = completedGateCount(job);
-  const step = done === 1 ? 2 : done === 2 ? 3 : done === 3 ? 4 : null;
+  const step = done === 1 ? 2 : done === 2 ? 3 : done === 3 ? 4 : done === 4 ? 5 : null;
   if (!step) return null;
   return readStepProximity(job, step);
 }

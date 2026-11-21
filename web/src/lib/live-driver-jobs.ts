@@ -3,7 +3,7 @@ import { ensureDriverDiversionsSchema } from '@/lib/driver-diversions';
 import { ensureCurrentLocationsSchema, fillCurrentLocationGpsTimeNz } from '@/lib/ensure-current-locations-schema';
 import { ensureTblDriverJobsSchema } from '@/lib/ensure-tbl-driver-jobs-schema';
 import { loadCurrentLocationSettings } from '@/lib/current-location-poll';
-import { fenceProximity, gpsGhostFromFixes, loadDepartureFixes, vineyardDeparture, type GpsGhost } from '@/lib/gate-proximity';
+import { fenceProximity, gpsGhostFromFixes, loadDepartureFixes, vineyardDeparture, wineryFinish, type GpsGhost } from '@/lib/gate-proximity';
 import { completedGateCount, DRIVER_JOB_COLUMNS, type DriverJob, type GateFenceKind } from '@/lib/driver-jobs';
 import { fillGateGpsTimes } from '@/lib/fill-gate-gps';
 
@@ -26,8 +26,8 @@ export type LivePlace = {
   outMeters: number | null;
   /** Shortest metres between the vineyard fence and the winery fence. */
   backMeters: number | null;
-  /** Next checkpoint the driver can tap. */
-  checkpointStep: 2 | 3 | 4 | null;
+  /** Next checkpoint the driver can tap. Step 5 is the prompt to end the job after leaving the winery. */
+  checkpointStep: 2 | 3 | 4 | 5 | null;
   /** Same yellow/red marker as the driver button. Yellow is soft, red is hard. */
   checkpointAlert: 'yellow' | 'red' | null;
   /** GPS time of a vineyard exit. Empty when the red mark is only a reminder to tap. */
@@ -240,6 +240,7 @@ export async function loadLiveDriverJobs(): Promise<{ rows: LiveDriverJob[]; dri
           wineryMeters,
           outMeters: metersOf(row.start_vineyard_meters),
           backMeters: metersOf(row.journey_meters),
+          limitMeters: settings.confirmAwayMeters,
           latestAt: row.gpstime_nz?.trim() || null,
         }),
       },
@@ -268,12 +269,27 @@ export async function loadLiveDriverJobs(): Promise<{ rows: LiveDriverJob[]; dri
       wineryMeters: job.place.wineryMeters,
       outMeters: job.place.outMeters,
       backMeters: job.place.backMeters,
+      limitMeters: settings.confirmAwayMeters,
       latestAt: job.place.gpstimeNz,
     });
     const done = completedGateCount(job);
-    const step = done === 1 ? 2 : done === 2 ? 3 : done === 3 ? 4 : null;
+    const step = done === 1 ? 2 : done === 2 ? 3 : done === 3 ? 4 : done === 4 ? 5 : null;
     job.place.checkpointStep = step;
     if (!step) continue;
+    if (step === 5) {
+      const finish = wineryFinish({
+        step4At: job.step_4_click?.trim() ?? '',
+        step4Fence: job.step_4_fence,
+        limitMeters: settings.confirmAwayMeters,
+        fixes,
+        latestMeters: job.place.wineryMeters,
+        latestAt: job.place.gpstimeNz,
+      });
+      job.place.checkpointAlert = finish.proximity;
+      job.place.checkpointCrossedAt = finish.crossedAt;
+      job.place.checkpointRemind = finish.remind;
+      continue;
+    }
     if (step === 3) {
       const depart = vineyardDeparture({
         step2Manual: job.step_2_manual === true,

@@ -15,7 +15,7 @@ export default function GateSpeechPlayer({
   alert,
   remind = false,
 }: {
-  step: 2 | 3 | 4 | null | undefined;
+  step: 2 | 3 | 4 | 5 | null | undefined;
   alert: 'yellow' | 'red' | null | undefined;
   remind?: boolean;
 }) {
