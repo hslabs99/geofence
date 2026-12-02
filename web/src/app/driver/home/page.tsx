@@ -1,21 +1,70 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import LocationServiceStatus from '@/components/LocationServiceStatus';
 import { DriverLink, useDriverNav } from '@/components/driver/driver-nav';
 import { DRIVER_GATES, completedGateCount, jobDetailsConfirmed, truckStage, type DriverJob } from '@/lib/driver-jobs';
 
+const SHOW_ALL_JOBS_KEY = 'geodata-driver-show-all-jobs';
+const SHOW_ALL_USERS_KEY = 'geodata-driver-show-all-user-jobs';
+/** Earlier visits stored the inverse: 1 meant open jobs only. */
 const OPEN_ONLY_KEY = 'geodata-driver-open-jobs-only';
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 function nextLabel(job: DriverJob): string {
   const done = completedGateCount(job);
   if (done >= DRIVER_GATES.length) return 'Finished';
   if (done === 0 && !jobDetailsConfirmed(job)) return 'Confirm job details';
-  return truckStage(done)?.label ?? DRIVER_GATES[0].title;
+  return (truckStage(done)?.label ?? DRIVER_GATES[0].title).replace(/\n/g, ' ');
 }
 
-/** Step 5 records the end of the job. Until then the job is still open. */
-function isOpenJob(job: DriverJob): boolean {
+/** Active means the truck is between gates. Finished is the end of the job. */
+function jobKind(job: DriverJob): 'active' | 'finished' | 'other' {
+  const done = completedGateCount(job);
+  if (done >= DRIVER_GATES.length) return 'finished';
+  if (truckStage(done)) return 'active';
+  return 'other';
+}
+
+/** Display only. The digits stay the stored clock; nothing is timezone-shifted. */
+function plannedWhen(stamp: string | null | undefined): string | null {
+  const raw = stamp?.trim() ?? '';
+  const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
+  if (!match) return raw || null;
+  const month = MONTHS[Number(match[2]) - 1];
+  const day = Number(match[3]);
+  if (!month || !Number.isFinite(day)) return raw;
+  return `${day} ${month} · ${match[4]}:${match[5]}`;
+}
+
+function driverInitial(name: string | null): string {
+  const letter = name?.match(/[A-Za-z]/)?.[0];
+  return (letter ?? name?.trim()?.[0] ?? '?').toUpperCase();
+}
+
+/** Step 5 records the end of the job. Until then the job is still live. */
+function isLiveJob(job: DriverJob): boolean {
   return !job.step_5_click?.trim();
+}
+
+/** Job driver text is the user name, the email, or "Name (email)" when names are shared. */
+function isCurrentDriverJob(
+  job: DriverJob,
+  driverName: string | null,
+  surname: string | null,
+  email: string | null,
+): boolean {
+  const assigned = (job.driver ?? '').trim().toLowerCase();
+  if (!assigned) return false;
+  const first = (driverName ?? '').trim();
+  const last = (surname ?? '').trim();
+  const mail = (email ?? '').trim();
+  const full = [first, last].filter(Boolean).join(' ');
+  const keys = [first, full, mail];
+  if (full && mail) keys.push(`${full} (${mail})`);
+  if (first && mail && first.toLowerCase() !== full.toLowerCase()) keys.push(`${first} (${mail})`);
+  return keys.some((key) => key.trim().toLowerCase() === assigned);
 }
 
 /** Oldest planned start first. Jobs with no planned start stay at the end. */
@@ -52,29 +101,37 @@ function DriverMoreMenu() {
   }, [open]);
 
   return (
-    <div ref={rootRef} className="relative z-20 flex items-center">
+    <div ref={rootRef} className="relative z-20 flex shrink-0 items-center gap-1">
       <button
         type="button"
         aria-label="More"
         aria-expanded={open}
         aria-haspopup="menu"
         onClick={() => setOpen((value) => !value)}
-        className="inline-flex h-11 w-11 items-center justify-center rounded-full text-2xl leading-none tracking-widest text-[#344054]"
+        className="inline-flex h-10 w-10 items-center justify-center rounded-full text-muted hover:bg-canvas"
       >
-        ···
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <circle cx="5" cy="12" r="1.6" />
+          <circle cx="12" cy="12" r="1.6" />
+          <circle cx="19" cy="12" r="1.6" />
+        </svg>
       </button>
-      <button type="button" onClick={() => nav.signOut()} className="h-11 rounded-full px-3 text-base font-medium text-[#344054]">
+      <button
+        type="button"
+        onClick={() => nav.signOut()}
+        className="rounded-full px-3 py-2 text-sm font-medium text-muted hover:bg-canvas"
+      >
         Sign out
       </button>
       {open ? (
         <div
           role="menu"
-          className="absolute right-0 top-full z-20 mt-1 min-w-[9.5rem] overflow-hidden rounded-xl bg-white py-1 shadow-[0_8px_24px_rgba(16,24,40,0.16)]"
+          className="absolute right-0 top-[calc(100%+4px)] z-20 min-w-[9.5rem] overflow-hidden rounded-2xl border border-line bg-white py-1"
         >
           <button
             type="button"
             role="menuitem"
-            className="block w-full px-4 py-3 text-left text-base font-medium text-[#1c2430]"
+            className="block w-full px-4 py-3 text-left text-sm font-medium text-ink"
             onClick={() => nav.push('/locations')}
           >
             GPS Log
@@ -85,20 +142,55 @@ function DriverMoreMenu() {
   );
 }
 
+function CheckIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" aria-hidden="true">
+      <path d="M5 12.5 9.5 17 19 7" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function RefreshIcon({ spinning }: { spinning: boolean }) {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={spinning ? 'animate-spin' : undefined}
+    >
+      <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+      <path d="M16 16h5v5" />
+    </svg>
+  );
+}
+
 export default function DriverHomePage() {
   const nav = useDriverNav();
   const [jobs, setJobs] = useState<DriverJob[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [openOnly, setOpenOnly] = useState(false);
+  const [showAllJobs, setShowAllJobs] = useState(false);
+  const [showAllUserJobs, setShowAllUserJobs] = useState(false);
   const [jobPollMs, setJobPollMs] = useState(600_000);
 
   useLayoutEffect(() => {
     try {
-      setOpenOnly(sessionStorage.getItem(OPEN_ONLY_KEY) === '1');
+      const storedAll = sessionStorage.getItem(SHOW_ALL_JOBS_KEY);
+      if (storedAll === '1' || storedAll === '0') setShowAllJobs(storedAll === '1');
+      else setShowAllJobs(sessionStorage.getItem(OPEN_ONLY_KEY) === '0');
+      setShowAllUserJobs(sessionStorage.getItem(SHOW_ALL_USERS_KEY) === '1');
     } catch {
-      setOpenOnly(false);
+      setShowAllJobs(false);
+      setShowAllUserJobs(false);
     }
   }, []);
 
@@ -148,94 +240,154 @@ export default function DriverHomePage() {
     }
   }
 
-  function toggleOpenOnly() {
-    setOpenOnly((current) => {
-      const next = !current;
-      try {
-        sessionStorage.setItem(OPEN_ONLY_KEY, next ? '1' : '0');
-      } catch {
-        /* The list still switches for this visit. */
-      }
-      return next;
-    });
+  function setStoredFlag(key: string, checked: boolean, apply: (checked: boolean) => void) {
+    apply(checked);
+    try {
+      sessionStorage.setItem(key, checked ? '1' : '0');
+    } catch {
+      /* The list still switches for this visit. */
+    }
   }
 
   const visibleJobs = useMemo(() => {
     const sorted = [...jobs].sort(byPlannedStart);
-    return openOnly ? sorted.filter(isOpenJob) : sorted;
-  }, [jobs, openOnly]);
+    return sorted.filter((job) => {
+      if (!showAllJobs && !isLiveJob(job)) return false;
+      if (!showAllUserJobs && !isCurrentDriverJob(job, nav.driverName, nav.surname, nav.email)) return false;
+      return true;
+    });
+  }, [jobs, showAllJobs, showAllUserJobs, nav.driverName, nav.surname, nav.email]);
+
+  const last = nav.surname?.trim() || '';
+  const first = nav.driverName?.trim() || '';
+  const driverLabel =
+    first && last && !first.toLowerCase().includes(last.toLowerCase()) ? `${first} ${last}` : first || last || null;
+  const currentJobId = visibleJobs.find((job) => jobKind(job) === 'active')?.id ?? null;
 
   return (
-    <div className="flex flex-1 flex-col">
-      <header className="flex items-center justify-between px-5 pb-3 pt-[max(1rem,env(safe-area-inset-top))]">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#1f9d55]">Driver</p>
-          <h1 className="text-2xl font-semibold text-[#1c2430]">Jobs</h1>
-          {nav.driverName && <p className="text-sm text-[#475467]">{nav.driverName}</p>}
+    <div className="flex min-h-full flex-1 flex-col bg-canvas font-sans text-ink">
+      <header className="sticky top-0 z-10 flex flex-col gap-4 border-b border-line bg-white px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-brand text-sm font-semibold text-white">
+              {driverInitial(driverLabel)}
+            </div>
+            <div className="flex min-w-0 flex-col gap-1">
+              <p className="text-xs leading-none text-muted">Driver</p>
+              <p className="truncate text-sm font-semibold leading-none text-ink">{driverLabel ?? 'Driver'}</p>
+            </div>
+          </div>
+          <DriverMoreMenu />
         </div>
-        <DriverMoreMenu />
+
+        <div className="flex items-end justify-between gap-4">
+          <h1 className="text-xl font-semibold leading-none text-ink">Job Queue</h1>
+          <LocationServiceStatus variant="phone" inline look="queue" />
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            aria-pressed={showAllJobs}
+            onClick={() => setStoredFlag(SHOW_ALL_JOBS_KEY, !showAllJobs, setShowAllJobs)}
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm font-medium ${
+              showAllJobs ? 'border-ink bg-ink text-white' : 'border-line bg-white text-muted'
+            }`}
+          >
+            {showAllJobs ? <CheckIcon /> : null}
+            All jobs
+          </button>
+          <button
+            type="button"
+            aria-pressed={showAllUserJobs}
+            onClick={() => setStoredFlag(SHOW_ALL_USERS_KEY, !showAllUserJobs, setShowAllUserJobs)}
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm font-medium ${
+              showAllUserJobs ? 'border-ink bg-ink text-white' : 'border-line bg-white text-muted'
+            }`}
+          >
+            {showAllUserJobs ? <CheckIcon /> : null}
+            All drivers
+          </button>
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={() => void refreshJobs()}
+            className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-full bg-brand px-3.5 py-1.5 text-sm font-semibold text-white hover:bg-brand-ink disabled:opacity-60"
+          >
+            <RefreshIcon spinning={refreshing} />
+            Refresh
+          </button>
+        </div>
       </header>
 
-      <div className="flex items-center justify-between gap-3 px-5 pb-3">
-        <button
-          type="button"
-          disabled={refreshing}
-          onClick={() => void refreshJobs()}
-          className="h-10 shrink-0 rounded-full bg-[#1f9d55] px-4 text-sm font-semibold text-white disabled:opacity-60"
-        >
-          {refreshing ? 'Checking for jobs…' : 'Refresh'}
-        </button>
-        <p className="text-sm font-medium text-[#475467]">{openOnly ? 'Show open jobs only' : 'All jobs'}</p>
-        <button
-          type="button"
-          aria-pressed={openOnly}
-          onClick={toggleOpenOnly}
-          className={`h-10 shrink-0 rounded-full px-3 text-sm font-medium ${
-            openOnly ? 'bg-[#1f9d55] text-white' : 'bg-white text-[#175cd3] shadow-[0_1px_2px_rgba(16,24,40,0.06)]'
-          }`}
-        >
-          {openOnly ? 'Show all jobs' : 'Show open jobs only'}
-        </button>
+      <div className="flex flex-col gap-3 p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+        {error ? <p className="rounded-2xl bg-brand-soft px-4 py-3 text-sm text-brand-ink">{error}</p> : null}
+
+        {loading ? (
+          <p className="text-sm text-muted">Loading jobs…</p>
+        ) : jobs.length === 0 ? (
+          <p className="text-sm leading-relaxed text-muted">No jobs yet.</p>
+        ) : visibleJobs.length === 0 ? (
+          <p className="text-sm leading-relaxed text-muted">
+            {!showAllJobs && !showAllUserJobs
+              ? 'No live jobs for this driver.'
+              : !showAllJobs
+                ? 'No live jobs.'
+                : 'No jobs for this driver.'}
+          </p>
+        ) : (
+          <ul className="flex flex-col gap-3">
+            {visibleJobs.map((job) => {
+              const kind = jobKind(job);
+              const vineyard = job.vineyard_name?.trim() || '';
+              const winery = job.winery_name?.trim() || '';
+              const when = plannedWhen(job.planned_start_time);
+              const truck = job.truck_id?.trim() || '';
+              const footer = [when, truck].filter(Boolean).join(' · ') || 'No planned start';
+              const pill =
+                kind === 'finished'
+                  ? 'bg-ok-soft text-ok'
+                  : kind === 'active'
+                    ? 'bg-brand-soft text-brand-ink'
+                    : 'bg-canvas text-muted';
+              return (
+                <li key={job.id}>
+                  <DriverLink
+                    to={`/job/${job.id}`}
+                    className={`group flex flex-col gap-3 rounded-2xl bg-white p-4 ${
+                      job.id === currentJobId ? 'border-2 border-brand' : 'border border-line'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        {job.company_name?.trim() ? (
+                          <p className="truncate text-sm font-semibold text-ink">{job.company_name}</p>
+                        ) : null}
+                        {job.group_name?.trim() ? <p className="truncate text-sm text-muted">{job.group_name}</p> : null}
+                      </div>
+                      <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold ${pill}`}>{nextLabel(job)}</span>
+                    </div>
+                    {vineyard || winery ? (
+                      <ol className="list-none border-l-2 border-line pl-3 text-base font-medium leading-6 text-ink">
+                        {vineyard ? <li>{vineyard}</li> : null}
+                        {winery ? <li>{winery}</li> : null}
+                      </ol>
+                    ) : (
+                      <p className="text-base font-medium text-muted">No vineyard or winery</p>
+                    )}
+                    <div className="flex items-center justify-between gap-3 border-t border-line pt-3 text-sm">
+                      <span className="min-w-0 truncate text-muted">{footer}</span>
+                      <span className="shrink-0 font-mono font-semibold tabular-nums text-brand-ink group-hover:underline">
+                        #{job.job_id}
+                      </span>
+                    </div>
+                  </DriverLink>
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </div>
-
-      {error && <p className="mx-5 mb-3 rounded-xl bg-[#fee4e2] px-3 py-2 text-base text-[#b42318]">{error}</p>}
-
-      {loading ? (
-        <p className="px-5 text-base text-[#667085]">Loading jobs…</p>
-      ) : jobs.length === 0 ? (
-        <p className="px-5 text-base leading-relaxed text-[#667085]">No jobs yet.</p>
-      ) : visibleJobs.length === 0 ? (
-        <p className="px-5 text-base leading-relaxed text-[#667085]">No open jobs.</p>
-      ) : (
-        <ul className="flex flex-col gap-3 px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
-          {visibleJobs.map((job) => (
-            <li key={job.id}>
-              <DriverLink
-                to={`/job/${job.id}`}
-                className="block rounded-2xl bg-white px-4 py-4 shadow-[0_1px_2px_rgba(16,24,40,0.06)]"
-              >
-                <div className="min-w-0">
-                  {job.company_name?.trim() ? (
-                    <div className="truncate text-sm font-medium text-[#344054]">{job.company_name}</div>
-                  ) : null}
-                  {job.group_name?.trim() ? <div className="truncate text-sm text-[#667085]">{job.group_name}</div> : null}
-                  <div className="text-xl font-semibold text-[#175cd3] underline decoration-[#175cd3]/40 underline-offset-2">
-                    {job.job_id}
-                  </div>
-                </div>
-                <p className="mt-1 text-base text-[#1c2430]">
-                  {[job.vineyard_name, job.winery_name].filter(Boolean).join(' → ') || 'No vineyard or winery'}
-                </p>
-                <p className="mt-1 text-sm text-[#667085]">
-                  {[job.planned_start_time, job.truck_id ? `Truck ${job.truck_id}` : null].filter(Boolean).join(' · ') ||
-                    'No planned start'}
-                </p>
-                <p className="mt-2 whitespace-pre-line text-sm font-medium text-[#1f9d55]">{nextLabel(job)}</p>
-              </DriverLink>
-            </li>
-          ))}
-        </ul>
-      )}
     </div>
   );
 }

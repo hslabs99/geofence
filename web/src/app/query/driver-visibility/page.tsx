@@ -14,6 +14,7 @@ type DriverJobRow = {
   job_id: string;
   company_name: string | null;
   group_name: string | null;
+  vwork_account: string | null;
   truck_id: string | null;
   imei: string | null;
   driver: string | null;
@@ -86,6 +87,7 @@ function placeCell(name: string | null | undefined, fence: string | null | undef
 
 const emptyJobForm = {
   job_id: '',
+  vwork_account: '',
   imei: '',
   driver: '',
   planned_start_time: '',
@@ -315,6 +317,7 @@ function DriverVisibilityPageContent() {
     setEditingId(row.id);
     setJobForm({
       job_id: row.job_id ?? '',
+      vwork_account: row.vwork_account === 'delegat' || row.vwork_account === 'others' ? row.vwork_account : '',
       imei: row.imei ?? '',
       driver: row.driver ?? '',
       planned_start_time: row.planned_start_time ?? '',
@@ -330,6 +333,10 @@ function DriverVisibilityPageContent() {
     setAddError(null);
     if (!jobForm.job_id.trim()) {
       setAddError('Job ID is required');
+      return;
+    }
+    if (jobForm.vwork_account !== 'delegat' && jobForm.vwork_account !== 'others') {
+      setAddError('Choose Delegat or Others');
       return;
     }
     setSaving(true);
@@ -443,6 +450,18 @@ function DriverVisibilityPageContent() {
               onChange={(e) => setJobForm((f) => ({ ...f, job_id: e.target.value }))}
               className={selectCls}
             />
+          </div>
+          <div>
+            <label className="mb-0.5 block text-[11px] font-medium text-zinc-500 dark:text-zinc-400">Account</label>
+            <select
+              value={jobForm.vwork_account}
+              onChange={(e) => setJobForm((f) => ({ ...f, vwork_account: e.target.value }))}
+              className={selectCls}
+            >
+              <option value="">Select account</option>
+              <option value="delegat">Delegat</option>
+              <option value="others">Others</option>
+            </select>
           </div>
           <div>
             <label className="mb-0.5 block text-[11px] font-medium text-zinc-500 dark:text-zinc-400">Driver</label>
@@ -647,6 +666,9 @@ function DriverVisibilityPageContent() {
                     <td className="border-r border-zinc-100 px-2 py-1.5 text-zinc-900 dark:border-zinc-800 dark:text-zinc-100">
                       <div className="text-[11px] font-medium text-zinc-700 dark:text-zinc-200">{cell(row.company_name)}</div>
                       <div className="text-[11px] text-zinc-500 dark:text-zinc-400">{cell(row.group_name)}</div>
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {row.vwork_account === 'delegat' ? 'Delegat' : row.vwork_account === 'others' ? 'Others' : '—'}
+                      </div>
                       <div className="font-mono">{cell(row.job_id)}</div>
                     </td>
                     <td className="border-r border-zinc-100 px-2 py-1.5 text-zinc-900 dark:border-zinc-800 dark:text-zinc-100">
@@ -728,6 +750,7 @@ function DriverVisibilityPageContent() {
                 [
                   ['Company', pendingDelete.company_name],
                   ['Group', pendingDelete.group_name],
+                  ['Account', pendingDelete.vwork_account === 'delegat' ? 'Delegat' : pendingDelete.vwork_account === 'others' ? 'Others' : null],
                   ['Job ID', pendingDelete.job_id],
                   ['Truck ID', pendingDelete.truck_id],
                   ['IMEI', pendingDelete.imei],

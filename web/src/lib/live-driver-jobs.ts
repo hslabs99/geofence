@@ -2,7 +2,7 @@ import { query } from '@/lib/db';
 import { ensureDriverDiversionsSchema } from '@/lib/driver-diversions';
 import { ensureCurrentLocationsSchema, fillCurrentLocationGpsTimeNz } from '@/lib/ensure-current-locations-schema';
 import { ensureTblDriverJobsSchema } from '@/lib/ensure-tbl-driver-jobs-schema';
-import { loadCurrentLocationSettings } from '@/lib/current-location-poll';
+import { driverLocationSchedule, loadCurrentLocationSettings } from '@/lib/current-location-poll';
 import { fenceProximity, gpsGhostFromFixes, loadDepartureFixes, vineyardDeparture, wineryFinish, type GpsGhost } from '@/lib/gate-proximity';
 import { completedGateCount, DRIVER_JOB_COLUMNS, type DriverJob, type GateFenceKind } from '@/lib/driver-jobs';
 import { fillGateGpsTimes } from '@/lib/fill-gate-gps';
@@ -81,14 +81,20 @@ function fenceOf(value: unknown): GateFenceKind | null {
   return null;
 }
 
-export async function loadLiveDriverJobs(): Promise<{ rows: LiveDriverJob[]; driverAppPollSeconds: number }> {
+export async function loadLiveDriverJobs(): Promise<{
+  rows: LiveDriverJob[];
+  running: boolean;
+  intervalSeconds: number;
+  serverNowMs: number;
+  nextReadAtMs: number | null;
+}> {
   await ensureTblDriverJobsSchema();
   await ensureDriverDiversionsSchema();
   await ensureCurrentLocationsSchema();
   await fillCurrentLocationGpsTimeNz();
   await fillGateGpsTimes();
   const settings = await loadCurrentLocationSettings();
-  const driverAppPollSeconds = settings.driverAppPollSeconds;
+  const schedule = driverLocationSchedule();
 
   const sqlRows = await query<LiveSqlRow>(
     `WITH open_jobs AS (
@@ -186,6 +192,7 @@ export async function loadLiveDriverJobs(): Promise<{ rows: LiveDriverJob[]; dri
       job_id: row.job_id,
       company_name: row.company_name,
       group_name: row.group_name,
+      template: row.template,
       truck_id: row.truck_id,
       imei: row.imei,
       driver: row.driver,
@@ -218,7 +225,20 @@ export async function loadLiveDriverJobs(): Promise<{ rows: LiveDriverJob[]; dri
       step_3_hard_gps: row.step_3_hard_gps?.trim() || null,
       step_4_soft_gps: row.step_4_soft_gps?.trim() || null,
       step_4_hard_gps: row.step_4_hard_gps?.trim() || null,
+      step_1_away_gps: row.step_1_away_gps?.trim() || null,
+      step_1_away_meters: metersOf(row.step_1_away_meters),
+      step_2_away_gps: row.step_2_away_gps?.trim() || null,
+      step_2_away_meters: metersOf(row.step_2_away_meters),
+      step_3_away_gps: row.step_3_away_gps?.trim() || null,
+      step_3_away_meters: metersOf(row.step_3_away_meters),
+      step_4_away_gps: row.step_4_away_gps?.trim() || null,
+      step_4_away_meters: metersOf(row.step_4_away_meters),
       vwork_account: row.vwork_account,
+      field_docket_number: row.field_docket_number,
+      final_load: row.final_load,
+      contains_mog: row.contains_mog,
+      weighbridge_weight: row.weighbridge_weight,
+      has_weighbridge_photo: flagOf(row.has_weighbridge_photo),
       place: {
         vineyardMeters,
         vineyardInside: vineyardMeters === 0,
@@ -338,5 +358,5 @@ export async function loadLiveDriverJobs(): Promise<{ rows: LiveDriverJob[]; dri
     }
   }
 
-  return { rows, driverAppPollSeconds };
+  return { rows, ...schedule };
 }

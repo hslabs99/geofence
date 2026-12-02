@@ -50,12 +50,13 @@ export default function DriverAppPreview() {
         const users = Array.isArray(data?.users) ? data.users : [];
         const choices: DriverChoice[] = users
           .filter((user: { userType?: string }) => user.userType === 'Driver')
-          .map((user: { email?: string; firstname?: string | null; truck_rego?: string | null }) => {
+          .map((user: { email?: string; firstname?: string | null; surname?: string | null; truck_rego?: string | null }) => {
             const email = String(user.email ?? '').trim();
             const driverName = String(user.firstname ?? '').trim() || email || 'Driver';
             return {
               key: email || driverName,
               driverName,
+              surname: String(user.surname ?? '').trim() || null,
               email: email || null,
               truckRego: String(user.truck_rego ?? '').trim() || null,
             };

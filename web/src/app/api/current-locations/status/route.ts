@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { currentLocationPollStatus, latestCurrentLocation, loadCurrentLocationSettings } from '@/lib/current-location-poll';
+import { currentLocationPollStatus, driverLocationSchedule, latestCurrentLocation, loadCurrentLocationSettings } from '@/lib/current-location-poll';
 
 /** GET ?truck= — whether the location poll is running, plus the latest rows. */
 export async function GET(request: Request) {
@@ -7,10 +7,13 @@ export async function GET(request: Request) {
     const truck = new URL(request.url).searchParams.get('truck');
     const settings = await loadCurrentLocationSettings();
     const status = currentLocationPollStatus();
+    const schedule = driverLocationSchedule();
     const rows = await latestCurrentLocation(truck);
     return NextResponse.json({
-      running: status.running,
-      intervalSeconds: status.settings.pollIntervalSeconds,
+      running: schedule.running,
+      intervalSeconds: schedule.intervalSeconds,
+      serverNowMs: schedule.serverNowMs,
+      nextReadAtMs: schedule.nextReadAtMs,
       driverAppPollSeconds: settings.driverAppPollSeconds,
       lastPolltime: status.lastPolltime,
       truckId: truck?.trim() || null,

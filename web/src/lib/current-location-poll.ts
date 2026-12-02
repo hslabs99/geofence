@@ -26,7 +26,7 @@ export type CurrentLocationSettings = {
   deviceListIntervalSeconds: number;
   flushOlderThanHours: number;
   flushEveryMinutes: number;
-  /** How often the driver phone reads the latest stored location. */
+  /** Stored only. The phone reads locations on the TrackSolid interval, 3 seconds after each call. */
   driverAppPollSeconds: number;
   /** How often the driver phone reads the job list. Refresh on the phone checks immediately. */
   driverJobPollSeconds: number;
@@ -98,6 +98,8 @@ type PollState = {
   lastFlushDeleted: number | null;
   nextPollAtMs: number | null;
   nextDeviceListAtMs: number | null;
+  /** When the latest jimi.device.location.get actually started. Skipped ticks do not move this. */
+  lastPollStartedAtMs: number | null;
   /** Bumped when the timer callback changes, so a running poll picks up the countdown. */
   generation: number;
   /** Set when the poll timer is armed or ticks. A stalled timer is restarted from this. */
@@ -128,6 +130,7 @@ function state(): PollState {
       lastFlushDeleted: null,
       nextPollAtMs: null,
       nextDeviceListAtMs: null,
+      lastPollStartedAtMs: null,
       generation: 0,
       heartbeatMs: 0,
     };
@@ -155,6 +158,7 @@ function state(): PollState {
   if (s.deviceCache === undefined) s.deviceCache = null;
   if (s.nextPollAtMs === undefined) s.nextPollAtMs = null;
   if (s.nextDeviceListAtMs === undefined) s.nextDeviceListAtMs = null;
+  if (s.lastPollStartedAtMs === undefined) s.lastPollStartedAtMs = null;
   if (s.lastDeviceListAt === undefined) s.lastDeviceListAt = null;
   if (s.lastDeviceListCount === undefined) s.lastDeviceListCount = null;
   if (s.lastDeviceListError === undefined) s.lastDeviceListError = null;
@@ -502,6 +506,7 @@ export async function pollCurrentLocationsOnce(): Promise<{ inserted: number; su
     return { inserted: 0, summary: 'Skipped: previous poll still running' };
   }
   s.inFlight = true;
+  s.lastPollStartedAtMs = Date.now();
   const polltime = pollClock();
   s.lastPolltime = polltime;
   try {
@@ -730,6 +735,35 @@ async function withToken<T>(
   }
 }
 
+/** Phone location reads sit this far after each TrackSolid location call starts. */
+export const DRIVER_LOCATION_LAG_MS = 3000;
+
+export type DriverLocationSchedule = {
+  running: boolean;
+  intervalSeconds: number;
+  serverNowMs: number;
+  nextReadAtMs: number | null;
+};
+
+/** Next phone read: the TrackSolid interval, 3 seconds after each location call starts. */
+export function driverLocationSchedule(now = Date.now()): DriverLocationSchedule {
+  const s = state();
+  const running = s.running && s.pollTimer != null;
+  const intervalSeconds = Math.max(5, s.settings.pollIntervalSeconds);
+  if (!running) {
+    return { running: false, intervalSeconds, serverNowMs: now, nextReadAtMs: null };
+  }
+  const started = s.lastPollStartedAtMs;
+  let next: number | null = null;
+  if (started != null && now < started + DRIVER_LOCATION_LAG_MS) {
+    next = started + DRIVER_LOCATION_LAG_MS;
+  } else if (s.nextPollAtMs != null) {
+    next = s.nextPollAtMs + DRIVER_LOCATION_LAG_MS;
+  }
+  if (next == null || next <= now) next = now + DRIVER_LOCATION_LAG_MS;
+  return { running: true, intervalSeconds, serverNowMs: now, nextReadAtMs: next };
+}
+
 export function currentLocationPollStatus(): {
   running: boolean;
   intervalMs: number;
@@ -844,6 +878,26 @@ export async function listCurrentLocations(limit = 100): Promise<CurrentLocation
      ORDER BY id DESC
      LIMIT $1`,
     [cap],
+  );
+}
+
+/** Stored GPS rows for one truck, newest first. A row exists only when the device GPS time moved. */
+export async function listTruckGpsReadings(input: { imei?: string | null; truckId?: string | null }, limit = 200): Promise<CurrentLocationRow[]> {
+  await ensureCurrentLocationsSchema();
+  await fillCurrentLocationGpsTimeNz();
+  const imei = input.imei?.trim() ?? '';
+  const truckId = input.truckId?.trim() ?? '';
+  if (!imei && !truckId) return [];
+  const cap = Math.min(Math.max(limit, 1), 500);
+  return query<CurrentLocationRow>(
+    `${LOCATION_ROW_SQL}
+     WHERE (
+       ($1 <> '' AND btrim(imei) = $1)
+       OR ($2 <> '' AND lower(btrim(truck_id)) = lower($2))
+     )
+     ORDER BY id DESC
+     LIMIT $3`,
+    [imei, truckId, cap],
   );
 }
 

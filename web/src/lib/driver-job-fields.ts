@@ -1,5 +1,6 @@
 import { query } from '@/lib/db';
 import { ensureTblDevicesSchema } from '@/lib/ensure-tbl-devices-schema';
+import { normalizeVworkAccount, type VworkAccountId } from '@/lib/vwork-api';
 
 export type DriverJobWrite = {
   jobId: string;
@@ -11,6 +12,8 @@ export type DriverJobWrite = {
   vineyard: string | null;
   wineryFence: string | null;
   vineyardFence: string | null;
+  /** Same pathway an API job arrives on. Delegat and Others use different end-job fields. */
+  vworkAccount: VworkAccountId;
 };
 
 function blank(value: unknown): string | null {
@@ -85,6 +88,10 @@ export async function driverJobWriteFromBody(
 ): Promise<{ ok: true; job: DriverJobWrite } | { ok: false; error: string }> {
   const jobId = blank(body.job_id ?? body.jobId);
   if (!jobId) return { ok: false, error: 'Job ID is required' };
+  const vworkAccount = normalizeVworkAccount(
+    typeof body.vwork_account === 'string' ? body.vwork_account : typeof body.vworkAccount === 'string' ? body.vworkAccount : null,
+  );
+  if (!vworkAccount) return { ok: false, error: 'Choose Delegat or Others' };
   const device = await resolveDevice(blank(body.imei));
   if (!device.ok) return device;
   const winery = blank(body.winery_name ?? body.wineryName ?? body.winery);
@@ -107,6 +114,7 @@ export async function driverJobWriteFromBody(
       vineyard,
       wineryFence,
       vineyardFence,
+      vworkAccount,
     },
   };
 }

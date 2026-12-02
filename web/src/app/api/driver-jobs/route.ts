@@ -151,15 +151,15 @@ export async function POST(request: Request) {
       const inserted = await client.query<DriverJobRow>(
         `INSERT INTO tbl_driver_jobs (
            job_id, truck_id, imei, driver, planned_start_time, winery_name, vineyard_name,
-           winery_geo_fence, vineyard_geo_fence
+           winery_geo_fence, vineyard_geo_fence, vwork_account
          )
          VALUES (
            $1, $2, $3, $4,
            CAST(NULLIF($5, '') AS timestamp without time zone),
-           $6, $7, $8, $9
+           $6, $7, $8, $9, $10
          )
          RETURNING ${DRIVER_JOB_COLUMNS}`,
-        [job.jobId, job.truckId, job.imei, job.driver, job.plannedRaw ?? '', job.winery, job.vineyard, job.wineryFence, job.vineyardFence],
+        [job.jobId, job.truckId, job.imei, job.driver, job.plannedRaw ?? '', job.winery, job.vineyard, job.wineryFence, job.vineyardFence, job.vworkAccount],
       );
       const row = inserted.rows[0];
       if (!row) {

@@ -424,7 +424,13 @@ function vworkFailure(status: number, xml: string): string {
   return `VWork step ${status}: ${xml.replace(/\s+/g, ' ').slice(0, 500)}`;
 }
 
-type RequiredCustomField = { name: string; type: string; value: string; options: string[] };
+export type VworkRequiredField = {
+  name: string;
+  type: string;
+  value: string;
+  options: string[];
+  pickListId: string | null;
+};
 
 const pickListCache = new Map<string, string[]>();
 
@@ -451,7 +457,17 @@ async function pickListValues(apiKey: string, pickListId: string): Promise<strin
   }
 }
 
-function requiredFieldLabel(field: RequiredCustomField): string {
+function customFieldValue(field: XmlEl): string {
+  const direct = childText(field, 'value');
+  if (direct?.trim()) return direct;
+  for (const name of ['url', 'filename', 'file_name']) {
+    const extra = childText(field, name);
+    if (extra?.trim()) return extra;
+  }
+  return '';
+}
+
+function requiredFieldLabel(field: VworkRequiredField): string {
   if (field.value.trim()) return `${field.name} = ${field.value.trim()}`;
   if (field.options.length > 0) return `${field.name} (${field.options.join(' / ')})`;
   if (field.type === 'image') return `${field.name} (photo)`;
@@ -461,34 +477,102 @@ function requiredFieldLabel(field: RequiredCustomField): string {
   return `${field.name} (text)`;
 }
 
-/** Required custom fields on the job, empty ones first, with pick-list choices where VWork has them. */
-async function requiredCustomFieldDetail(apiKey: string, vworkJobId: string): Promise<string> {
+/** Required custom fields on the job. Null when VWork does not return the job. */
+async function readRequiredFields(apiKey: string, vworkJobId: string): Promise<VworkRequiredField[] | null> {
   const url = new URL(`${apiBase()}/api/v5/jobs/${encodeURIComponent(vworkJobId)}.xml`);
   url.searchParams.set('api_key', apiKey);
   const res = await fetch(url, { headers: { 'Accept-Encoding': 'gzip' }, cache: 'no-store' });
   const xml = await res.text();
-  if (!res.ok) return '';
+  if (!res.ok) return null;
   const root = parseXmlElement(xml);
   const job = root.name === 'job' ? root : root.children.find((child) => child.name === 'job');
   const wrap = job?.children.find((child) => child.name === 'custom_fields');
   const fields = wrap?.children.filter((child) => child.name === 'custom_field') ?? [];
-  const required: RequiredCustomField[] = [];
+  const required: VworkRequiredField[] = [];
   for (const field of fields) {
     if (childText(field, 'permission') !== 'required') continue;
     const name = childText(field, 'name');
     if (!name) continue;
-    const type = childText(field, 'type') ?? 'text';
-    const value = childText(field, 'value') ?? '';
+    const type = (childText(field, 'type') ?? 'text').trim().toLowerCase().replace(/\s+/g, '_') || 'text';
+    const value = customFieldValue(field);
     const pickListId = childText(field, 'pick_list_id');
     const options = type === 'pick_list' && pickListId && value.trim() === '' ? await pickListValues(apiKey, pickListId) : [];
-    required.push({ name, type, value, options });
+    required.push({ name, type, value, options, pickListId });
   }
+  return required;
+}
+
+/** Required custom fields on the job, empty ones first, with pick-list choices where VWork has them. */
+async function requiredCustomFieldDetail(apiKey: string, vworkJobId: string): Promise<string> {
+  const required = await readRequiredFields(apiKey, vworkJobId);
+  if (!required) return '';
   const empty = required.filter((field) => field.value.trim() === '');
   const filled = required.filter((field) => field.value.trim() !== '');
   const parts: string[] = [];
   if (empty.length > 0) parts.push(`Empty required fields: ${empty.map(requiredFieldLabel).join('; ')}`);
   if (filled.length > 0) parts.push(`Filled required fields: ${filled.map(requiredFieldLabel).join('; ')}`);
   return parts.join('. ');
+}
+
+function readyAccount(account: string | null | undefined): { id: VworkAccountId; label: string; apiKey: string } {
+  const accountId = normalizeVworkAccount(account);
+  const records = accountRecords();
+  const found = accountId ? records.find((item) => item.id === accountId) : undefined;
+  if (!found?.apiKey) throw new Error(`${found?.label ?? account ?? 'This account'} API key is not ready`);
+  if (found.sharesKeyWith) {
+    const other = records.find((item) => item.id === found.sharesKeyWith);
+    throw new Error(
+      `${found.label} is using the ${other?.label ?? found.sharesKeyWith} API key, so this job was not sent. Set a separate key for ${found.label} on the server that sends gate updates, then restart that server.`,
+    );
+  }
+  return { id: found.id, label: found.label, apiKey: found.apiKey };
+}
+
+/** Required custom fields currently on the VWork job, including ones that already have a value. */
+export async function listVworkRequiredFields(account: string, vworkJobId: string): Promise<VworkRequiredField[]> {
+  const ready = readyAccount(account);
+  const fields = await readRequiredFields(ready.apiKey, vworkJobId);
+  if (!fields) throw new Error(`VWork did not return job ${vworkJobId}`);
+  return fields;
+}
+
+export type VworkCustomFieldWrite = {
+  name: string;
+  type: string;
+  value: string;
+  data?: string;
+  pickListId?: string | null;
+};
+
+/** Writes custom field values onto the job. Image fields send base64 in `data`. Other fields stay as they are. */
+export async function writeVworkCustomFields(input: {
+  account: string;
+  vworkJobId: string;
+  fields: VworkCustomFieldWrite[];
+}): Promise<void> {
+  if (input.fields.length === 0) return;
+  const ready = readyAccount(input.account);
+  const parts = input.fields.map((field) => {
+    const name = xmlText(field.name);
+    if (field.type === 'image') {
+      const data = (field.data ?? '').replace(/\s/g, '');
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw new Error(`${field.name} photo could not be sent`);
+      return `<custom_field><name>${name}</name><type>image</type><data>${data}</data></custom_field>`;
+    }
+    const pick = field.pickListId ? `<pick_list_id>${xmlText(field.pickListId)}</pick_list_id>` : '';
+    return `<custom_field><name>${name}</name><type>${xmlText(field.type || 'text')}</type><value>${xmlText(field.value)}</value>${pick}</custom_field>`;
+  });
+  const url = new URL(`${apiBase()}/api/v5/jobs/${encodeURIComponent(input.vworkJobId)}.xml`);
+  url.searchParams.set('api_key', ready.apiKey);
+  const body = `<?xml version="1.0" encoding="utf-8"?><job><custom_fields type="array">${parts.join('')}</custom_fields></job>`;
+  const res = await fetch(url, {
+    method: 'PUT',
+    headers: { 'Accept-Encoding': 'gzip', 'Content-Type': 'application/xml; charset=utf-8' },
+    body,
+    cache: 'no-store',
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(vworkFailure(res.status, text));
 }
 
 /** Marks one named step complete on the VWork job. Other fields stay as they are. */
@@ -498,16 +582,7 @@ export async function completeVworkJobStep(input: {
   stepName: string;
   completedAt: string;
 }): Promise<void> {
-  const accountId = normalizeVworkAccount(input.account);
-  const records = accountRecords();
-  const account = accountId ? records.find((item) => item.id === accountId) : undefined;
-  if (!account?.apiKey) throw new Error(`${input.account} API key is not ready`);
-  if (account.sharesKeyWith) {
-    const other = records.find((item) => item.id === account.sharesKeyWith);
-    throw new Error(
-      `${account.label} is using the ${other?.label ?? account.sharesKeyWith} API key, so this job was not sent. Set a separate key for ${account.label} on the server that sends gate updates, then restart that server.`,
-    );
-  }
+  const account = readyAccount(input.account);
   const url = new URL(`${apiBase()}/api/v5/jobs/${encodeURIComponent(input.vworkJobId)}.xml`);
   url.searchParams.set('api_key', account.apiKey);
   const body = `<?xml version="1.0" encoding="utf-8"?><job><steps type="array"><step><name>${xmlText(input.stepName)}</name><completed_at>${xmlText(input.completedAt)}</completed_at></step></steps></job>`;
@@ -526,6 +601,52 @@ export async function completeVworkJobStep(input: {
     }
     throw new Error(message);
   }
+}
+
+function normStepName(value: string): string {
+  return value.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/** Whether the named VWork step currently has a completion time. */
+export async function vworkNamedStepState(input: {
+  account: VworkAccountId;
+  vworkJobId: string;
+  stepName: string;
+}): Promise<'missing-step' | 'open' | 'complete'> {
+  const account = readyAccount(input.account);
+  const url = new URL(`${apiBase()}/api/v5/jobs/${encodeURIComponent(input.vworkJobId)}.xml`);
+  url.searchParams.set('api_key', account.apiKey);
+  const res = await fetch(url, { headers: { 'Accept-Encoding': 'gzip' }, cache: 'no-store' });
+  const xml = await res.text();
+  if (!res.ok) throw new Error(vworkFailure(res.status, xml));
+  const root = parseXmlElement(xml);
+  const job = root.name === 'job' ? root : root.children.find((child) => child.name === 'job');
+  const stepsEl = job?.children.find((child) => child.name === 'steps');
+  const steps = stepsEl?.children.filter((child) => child.name === 'step') ?? [];
+  const wanted = normStepName(input.stepName);
+  const step = steps.find((item) => normStepName(childText(item, 'name') ?? '') === wanted);
+  if (!step) return 'missing-step';
+  return childText(step, 'completed_at') ? 'complete' : 'open';
+}
+
+/** Clears one named step on the VWork job. Other steps stay as they are. */
+export async function clearVworkJobStep(input: {
+  account: VworkAccountId;
+  vworkJobId: string;
+  stepName: string;
+}): Promise<void> {
+  const account = readyAccount(input.account);
+  const url = new URL(`${apiBase()}/api/v5/jobs/${encodeURIComponent(input.vworkJobId)}.xml`);
+  url.searchParams.set('api_key', account.apiKey);
+  const body = `<?xml version="1.0" encoding="utf-8"?><job><steps type="array"><step><name>${xmlText(input.stepName)}</name><completed_at nil="true"/></step></steps></job>`;
+  const res = await fetch(url, {
+    method: 'PUT',
+    headers: { 'Accept-Encoding': 'gzip', 'Content-Type': 'application/xml; charset=utf-8' },
+    body,
+    cache: 'no-store',
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(vworkFailure(res.status, text));
 }
 
 /** First group id on a job is `9150`. The name, such as Hawkes Bay, comes from the groups list. */

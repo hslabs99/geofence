@@ -1,7 +1,9 @@
 import { execute, getClient, query } from '@/lib/db';
+import { DRIVER_GATES } from '@/lib/driver-jobs';
 import { ensureVworkGateUpdateSchema } from '@/lib/ensure-vwork-gate-update-schema';
 import { normalizeVworkAccount } from '@/lib/vwork-api';
-import { pushDriverGateToVwork } from '@/lib/vwork-job-steps';
+import type { EndJobAnswer } from '@/lib/vwork-end-job-fields';
+import { clearDriverGateOnVwork, pushDriverGateToVwork } from '@/lib/vwork-job-steps';
 
 const SETTINGS_TYPE = 'VworkGateUpdates';
 const MAX_ATTEMPTS = 5;
@@ -25,10 +27,17 @@ export type VworkGateUpdateRow = {
   executed_at: string | null;
   error: string | null;
   attempts: number;
+  /** JSON answers for End job. Cleared after VWork accepts the step. Omitted from the admin list. */
+  field_answers?: string | null;
+  /** complete sends a gate time. clear removes one. Finished clears stay out of the waiting line. */
+  action?: string | null;
   winery_name: string | null;
   vineyard_name: string | null;
   truck_id: string | null;
 };
+
+/** Shown on a manual job's gate row. The worker leaves that row alone. */
+const MANUAL_HOLD = 'Manual job. It is not in VWork, so this row stays in the queue and is not sent.';
 
 export type VworkGateUpdateCounts = {
   queued: number;
@@ -36,6 +45,7 @@ export type VworkGateUpdateCounts = {
   sent: number;
   failed: number;
   skipped: number;
+  held: number;
 };
 
 type WorkerState = {
@@ -102,7 +112,20 @@ function armTimer(s: WorkerState): void {
   }, s.intervalSeconds * 1000);
 }
 
-const EMPTY_COUNTS: VworkGateUpdateCounts = { queued: 0, sending: 0, sent: 0, failed: 0, skipped: 0 };
+const EMPTY_COUNTS: VworkGateUpdateCounts = { queued: 0, sending: 0, sent: 0, failed: 0, skipped: 0, held: 0 };
+
+/** A hand-added job has no VWork job id, so its gate rows are recorded and never sent. */
+async function holdManualGateUpdates(): Promise<void> {
+  await execute(
+    `UPDATE vwork_gate_updates g
+     SET status = 'held', error = $1, claimed_at = NULL, attempts = 0
+     FROM tbl_driver_jobs j
+     WHERE g.driver_job_id = j.id
+       AND g.status IN ('queued', 'sending', 'failed', 'skipped')
+       AND (j.vwork_job_id IS NULL OR btrim(j.vwork_job_id) = '')`,
+    [MANUAL_HOLD],
+  );
+}
 
 /** Driver tap path. Stores the stage and returns. Does not call VWork. */
 export async function enqueueDriverGateUpdate(input: {
@@ -111,19 +134,32 @@ export async function enqueueDriverGateUpdate(input: {
   step: number;
   stepTitle: string;
   stageAt: string;
+  fieldAnswers?: EndJobAnswer[] | null;
 }): Promise<void> {
   await ensureVworkGateUpdateSchema();
-  const jobs = await query<{ vwork_account: string | null }>(
-    `SELECT vwork_account FROM tbl_driver_jobs WHERE id = $1`,
+  const jobs = await query<{ vwork_account: string | null; vwork_job_id: string | null }>(
+    `SELECT vwork_account, vwork_job_id FROM tbl_driver_jobs WHERE id = $1`,
     [input.driverJobId],
   );
   const account = normalizeVworkAccount(jobs[0]?.vwork_account);
+  const manual = !(jobs[0]?.vwork_job_id?.trim());
+  const answers = input.fieldAnswers && input.fieldAnswers.length > 0 ? JSON.stringify(input.fieldAnswers) : null;
   await execute(
     `INSERT INTO vwork_gate_updates
-       (driver_job_id, job_id, vwork_account, step, step_title, stage_at, received_at, status)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued')
-     ON CONFLICT (driver_job_id, step) DO NOTHING`,
-    [input.driverJobId, input.jobId, account, input.step, input.stepTitle, input.stageAt, localClock()],
+       (driver_job_id, job_id, vwork_account, step, step_title, stage_at, received_at, status, error, field_answers, action)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'complete')`,
+    [
+      input.driverJobId,
+      input.jobId,
+      account,
+      input.step,
+      input.stepTitle,
+      input.stageAt,
+      localClock(),
+      manual ? 'held' : 'queued',
+      manual ? MANUAL_HOLD : null,
+      answers,
+    ],
   );
 }
 
@@ -140,12 +176,14 @@ async function claimBatch(): Promise<VworkGateUpdateRow[]> {
       [clockMinus(120_000)],
     );
     const picked = await client.query<{ id: string }>(
-      `SELECT id::text AS id
-       FROM vwork_gate_updates
-       WHERE status IN ('queued', 'failed') AND attempts < $1
-       ORDER BY id
+      `SELECT g.id::text AS id
+       FROM vwork_gate_updates g
+       JOIN tbl_driver_jobs j ON j.id = g.driver_job_id
+       WHERE g.status IN ('queued', 'failed') AND g.attempts < $1
+         AND NULLIF(btrim(j.vwork_job_id), '') IS NOT NULL
+       ORDER BY g.id
        LIMIT $2
-       FOR UPDATE SKIP LOCKED`,
+       FOR UPDATE OF g SKIP LOCKED`,
       [MAX_ATTEMPTS, BATCH],
     );
     const ids = picked.rows.map((row) => row.id);
@@ -158,7 +196,7 @@ async function claimBatch(): Promise<VworkGateUpdateRow[]> {
        SET status = 'sending', attempts = attempts + 1, claimed_at = $2, error = NULL
        WHERE id = ANY($1::bigint[])
        RETURNING id::text AS id, driver_job_id, job_id, vwork_account, step, step_title, stage_at, received_at,
-                 status, executed_at, error, attempts`,
+                 status, executed_at, error, attempts, field_answers, coalesce(action, 'complete') AS action`,
       [ids, localClock()],
     );
     await client.query('COMMIT');
@@ -198,18 +236,28 @@ async function drainVworkGateUpdatesNow(options?: {
   const limit = options?.untilEmpty ? MANUAL_LIMIT : PASS_LIMIT;
   try {
     await ensureVworkGateUpdateSchema();
+    await holdManualGateUpdates();
     let processed = 0;
     while (processed < limit) {
       const claimed = await claimBatch();
       if (claimed.length === 0) break;
       processed += claimed.length;
       for (const row of claimed) {
-        const result = await pushDriverGateToVwork(row.driver_job_id, row.step, row.stage_at, row.vwork_account);
+        const clearing = row.action === 'clear';
+        const result = clearing
+          ? await clearDriverGateOnVwork(row.driver_job_id, row.step, row.vwork_account)
+          : await pushDriverGateToVwork(
+              row.driver_job_id,
+              row.step,
+              row.stage_at,
+              row.vwork_account,
+              row.field_answers,
+            );
         if (result.sent) {
           sent += 1;
           await execute(
             `UPDATE vwork_gate_updates
-             SET status = 'sent', executed_at = $2, error = NULL, claimed_at = NULL
+             SET status = 'sent', executed_at = $2, error = NULL, claimed_at = NULL, field_answers = NULL
              WHERE id = $1::bigint`,
             [row.id, localClock()],
           );
@@ -217,17 +265,20 @@ async function drainVworkGateUpdatesNow(options?: {
           failed += 1;
           await execute(
             `UPDATE vwork_gate_updates
-             SET status = 'failed', error = $2, claimed_at = NULL
+             SET status = 'failed', error = $2, claimed_at = NULL,
+                 attempts = CASE WHEN action = 'clear' THEN $3 ELSE attempts END
              WHERE id = $1::bigint`,
-            [row.id, result.error.slice(0, 4000)],
+            [row.id, result.error.slice(0, 4000), MAX_ATTEMPTS],
           );
         } else {
           skipped += 1;
+          const skip = 'skip' in result && result.skip ? result.skip : 'This job has no VWork step to update';
           await execute(
             `UPDATE vwork_gate_updates
-             SET status = 'skipped', error = $2, claimed_at = NULL
+             SET status = 'skipped', error = $2, claimed_at = NULL,
+                 attempts = CASE WHEN action = 'clear' THEN $3 ELSE attempts END
              WHERE id = $1::bigint`,
-            [row.id, 'This job has no VWork step to update'],
+            [row.id, skip, MAX_ATTEMPTS],
           );
         }
       }
@@ -317,17 +368,78 @@ export function vworkGateUpdateStatus(): {
   };
 }
 
-export async function listVworkGateUpdates(limit = 100): Promise<{ rows: VworkGateUpdateRow[]; counts: VworkGateUpdateCounts }> {
+/**
+ * Drops this job's gate rows and writes the reset pass into the queue, from step 5 back to step 1.
+ * A VWork job is cleared there. A manual job is only recorded, because it is not in VWork.
+ * The reset rows are not left waiting, so the next tap is recorded on its own.
+ */
+export async function resetVworkGatesForJob(input: {
+  driverJobId: number;
+  jobId: string;
+  stageAt: string;
+}): Promise<void> {
   await ensureVworkGateUpdateSchema();
-  const cap = Math.min(Math.max(limit, 1), 200);
+  const jobs = await query<{ vwork_account: string | null; vwork_job_id: string | null }>(
+    `SELECT vwork_account, vwork_job_id FROM tbl_driver_jobs WHERE id = $1`,
+    [input.driverJobId],
+  );
+  const account = normalizeVworkAccount(jobs[0]?.vwork_account);
+  const manual = !(jobs[0]?.vwork_job_id?.trim());
+  await execute(`DELETE FROM vwork_gate_updates WHERE driver_job_id = $1`, [input.driverJobId]);
+  const receivedAt = localClock();
+  if (manual) {
+    for (const gate of [...DRIVER_GATES].reverse()) {
+      await execute(
+        `INSERT INTO vwork_gate_updates
+           (driver_job_id, job_id, vwork_account, step, step_title, stage_at, received_at, status, error, attempts, action)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'held', $8, 0, 'clear')`,
+        [input.driverJobId, input.jobId, account, gate.step, gate.title, input.stageAt, receivedAt, MANUAL_HOLD],
+      );
+    }
+    return;
+  }
+  for (const gate of [...DRIVER_GATES].reverse()) {
+    const result = await clearDriverGateOnVwork(input.driverJobId, gate.step, account);
+    const status = result.sent ? 'sent' : result.error ? 'failed' : 'skipped';
+    const error = result.sent ? null : result.error ?? result.skip ?? 'This job has no VWork step to update';
+    await execute(
+      `INSERT INTO vwork_gate_updates
+         (driver_job_id, job_id, vwork_account, step, step_title, stage_at, received_at, status, executed_at, error, attempts, action)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'clear')`,
+      [
+        input.driverJobId,
+        input.jobId,
+        account,
+        gate.step,
+        gate.title,
+        input.stageAt,
+        receivedAt,
+        status,
+        result.sent ? localClock() : null,
+        error,
+        MAX_ATTEMPTS,
+      ],
+    );
+  }
+}
+
+export async function listVworkGateUpdates(limit = 1000): Promise<{ rows: VworkGateUpdateRow[]; counts: VworkGateUpdateCounts }> {
+  await ensureVworkGateUpdateSchema();
+  await holdManualGateUpdates();
+  const cap = Math.min(Math.max(limit, 1), 2000);
   const [rows, grouped] = await Promise.all([
     query<VworkGateUpdateRow>(
       `SELECT g.id::text AS id, g.driver_job_id, g.job_id, g.vwork_account, g.step, g.step_title, g.stage_at, g.received_at,
-              g.status, g.executed_at, g.error, g.attempts,
+              g.status, g.executed_at, g.error, g.attempts, coalesce(g.action, 'complete') AS action,
               j.winery_name, j.vineyard_name, j.truck_id
        FROM vwork_gate_updates g
        LEFT JOIN tbl_driver_jobs j ON j.id = g.driver_job_id
-       ORDER BY g.id DESC
+       LEFT JOIN (
+         SELECT job_id, max(id) AS latest
+         FROM vwork_gate_updates
+         GROUP BY job_id
+       ) recent ON recent.job_id IS NOT DISTINCT FROM g.job_id
+       ORDER BY recent.latest DESC NULLS LAST, g.id ASC
        LIMIT $1`,
       [cap],
     ),
@@ -337,11 +449,24 @@ export async function listVworkGateUpdates(limit = 100): Promise<{ rows: VworkGa
   ]);
   const counts = { ...EMPTY_COUNTS };
   for (const row of grouped) {
-    if (row.status === 'queued' || row.status === 'sending' || row.status === 'sent' || row.status === 'failed' || row.status === 'skipped') {
+    if (
+      row.status === 'queued' ||
+      row.status === 'sending' ||
+      row.status === 'sent' ||
+      row.status === 'failed' ||
+      row.status === 'skipped' ||
+      row.status === 'held'
+    ) {
       counts[row.status] = row.n;
     }
   }
   return { rows, counts };
+}
+
+/** Drops rows that VWork already accepted. Failed, skipped, and waiting rows stay. */
+export async function flushSentVworkGateUpdates(): Promise<number> {
+  await ensureVworkGateUpdateSchema();
+  return execute(`DELETE FROM vwork_gate_updates WHERE status = 'sent'`);
 }
 
 /** Puts failed and skipped rows back in the queue for another send. */
@@ -350,6 +475,7 @@ export async function retryFailedVworkGateUpdates(): Promise<number> {
   return execute(
     `UPDATE vwork_gate_updates
      SET status = 'queued', attempts = 0, error = NULL, claimed_at = NULL
-     WHERE status IN ('failed', 'skipped')`,
+     WHERE status IN ('failed', 'skipped')
+       AND coalesce(action, 'complete') <> 'clear'`,
   );
 }

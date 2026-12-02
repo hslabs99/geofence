@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { query } from '@/lib/db';
-import { loadCurrentLocationSettings } from '@/lib/current-location-poll';
+import { driverLocationSchedule, listTruckGpsReadings, loadCurrentLocationSettings } from '@/lib/current-location-poll';
 import { ensureTblDriverJobsSchema } from '@/lib/ensure-tbl-driver-jobs-schema';
 import { listJobDiversions } from '@/lib/driver-diversions';
 import { recordDriverClick, readDriverJobLog } from '@/lib/driver-job-log';
@@ -22,6 +22,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     const job = await loadJob(id);
     if (!job) return NextResponse.json({ error: 'Job not found' }, { status: 404 });
     const driverJobPollSeconds = (await loadCurrentLocationSettings()).driverJobPollSeconds;
+    const schedule = driverLocationSchedule();
     const events = await readDriverJobLog(job);
     const clearedRows = await query<{ log_cleared_at: string | null }>(
       `SELECT to_char(log_cleared_at, 'YYYY-MM-DD HH24:MI:SS') AS log_cleared_at FROM tbl_driver_jobs WHERE id = $1`,
@@ -29,7 +30,15 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     );
     const clearedAt = clearedRows[0]?.log_cleared_at?.trim() || '';
     const diversions = (await listJobDiversions(job.id)).filter((row) => !clearedAt || row.started_at >= clearedAt);
-    return NextResponse.json({ events, diversions, driverJobPollSeconds });
+    const readings = await listTruckGpsReadings({ imei: job.imei, truckId: job.truck_id });
+    return NextResponse.json({
+      events,
+      diversions,
+      readings,
+      truckId: job.truck_id,
+      driverJobPollSeconds,
+      ...schedule,
+    });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: message }, { status: 500 });

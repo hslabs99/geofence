@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { DriverLink } from '@/components/driver/driver-nav';
 import { useLocationAge } from '@/components/driver/useLocationAge';
+import { driverReadWaitMs, type DriverReadSchedule } from '@/lib/driver-read-schedule';
 
 type Row = {
   id: number;
@@ -43,33 +44,34 @@ export default function DriverLocationsPage() {
   const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [pollMs, setPollMs] = useState(30_000);
 
   useEffect(() => {
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     async function load() {
       try {
         const res = await fetch('/api/current-locations?limit=100', { cache: 'no-store' });
-        const data = await res.json();
+        const data = (await res.json()) as DriverReadSchedule & { rows?: Row[]; error?: string };
+        const arrived = Date.now();
         if (!res.ok) throw new Error(data?.error ?? res.statusText);
         if (cancelled) return;
-        setRows(Array.isArray(data?.rows) ? (data.rows as Row[]) : []);
-        const seconds = data?.driverAppPollSeconds;
-        if (typeof seconds === 'number' && seconds >= 5) setPollMs(seconds * 1000);
+        setRows(Array.isArray(data?.rows) ? data.rows : []);
         setError(null);
+        timer = setTimeout(() => void load(), driverReadWaitMs(data, arrived));
       } catch (e) {
-        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+        if (cancelled) return;
+        setError(e instanceof Error ? e.message : String(e));
+        timer = setTimeout(() => void load(), 10_000);
       } finally {
         if (!cancelled) setLoading(false);
       }
     }
     void load();
-    const timer = setInterval(() => void load(), pollMs);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      if (timer) clearTimeout(timer);
     };
-  }, [pollMs]);
+  }, []);
 
   return (
     <div className="flex flex-1 flex-col">

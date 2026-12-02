@@ -1,10 +1,16 @@
 import { query } from '@/lib/db';
 import { loadCurrentLocationSettings } from '@/lib/current-location-poll';
-import { completedGateCount, type DriverJob, type GateFenceKind, type JobLegs } from '@/lib/driver-jobs';
+import { completedGateCount, fenceGpsAtClick, isPhoneLocalStamp, type DriverJob, type GateFenceKind, type JobLegs } from '@/lib/driver-jobs';
 
-/** Shown on step 1 when the latest fix is outside the winery and outside the soft band around it. */
+/**
+ * Shown on step 1 when the truck is outside the winery and no earlier GPS departure is available.
+ * When a drive start or a winery exit is known, the step offers those times instead.
+ */
 export const START_AWAY_WARNING =
   'You are starting a job you are not in or near the winery. Confirm you are starting from your current location.';
+
+export const START_AWAY_CHOICE =
+  'You are not near the winery. When should this job start?';
 
 const COORD = `^-?[0-9]+(\\.[0-9]+)?,-?[0-9]+(\\.[0-9]+)?$`;
 
@@ -321,11 +327,21 @@ export type GpsFenceTimes = {
   hardAt: string | null;
 };
 
+/** Soft is the entrance band around a fence. Hard is inside the fence. */
+export type GpsPlaceBand = 'soft' | 'hard' | null;
+
 /** Where the GPS track sits on the live board. Driver taps do not move this. */
 export type GpsGhost = {
   place: 'out' | 'vineyard' | 'back' | 'winery' | 'away';
   /** Share of the active road already covered. Empty while the fix is inside a place, or after the winery. */
   percent: number | null;
+  /**
+   * Latest GPS fix against the vineyard.
+   * Soft is the entrance band. Hard is inside the fence. Empty when the fix is outside both.
+   */
+  vineyard: GpsPlaceBand;
+  /** Latest GPS fix against the winery. Soft is the entrance band. Hard is inside the fence. */
+  winery: GpsPlaceBand;
   vineyardEnter: GpsFenceTimes;
   vineyardLeave: GpsFenceTimes;
   wineryEnter: GpsFenceTimes;
@@ -334,6 +350,14 @@ export type GpsGhost = {
 
 function fenceTimes(): GpsFenceTimes {
   return { softAt: null, hardAt: null };
+}
+
+/** Latest fix against one fence. Hard is inside. Soft is the entrance band. */
+function placeBand(meters: number | null, limit: number): GpsPlaceBand {
+  if (meters == null) return null;
+  if (meters === 0) return 'hard';
+  if (meters <= limit) return 'soft';
+  return null;
 }
 
 function sameFix(left: DepartureFix | undefined, meters: number | null, at: string | null, which: 'vineyard' | 'winery'): boolean {
@@ -345,10 +369,11 @@ function sameFix(left: DepartureFix | undefined, meters: number | null, at: stri
 /**
  * GPS-only place for one job.
  * The soft band and the hard polygon are both visits. A soft arrival sits in the place,
- * and leaving that band is the departure. Before the first vineyard visit the truck is on
- * the road out. After it leaves, the return road runs until the winery band. Leaving the
- * winery band parks the truck on the end-job side. The winery at the start of the job is
- * not an arrival. Driver taps do not move this.
+ * and leaving that band is the departure. vineyard and winery say whether the latest fix
+ * is in the soft entrance band or inside the hard fence. Before the first vineyard visit
+ * the truck is on the road out. After it leaves, the return road runs until the winery
+ * band. Leaving the winery band parks the truck on the end-job side. The winery at the
+ * start of the job is not an arrival. Driver taps do not move this.
  */
 export function gpsGhostFromFixes(input: {
   fixes: DepartureFix[];
@@ -440,15 +465,18 @@ export function gpsGhostFromFixes(input: {
     remaining == null || total == null || total <= 0
       ? null
       : Math.min(100, Math.max(0, Math.round((1 - remaining / total) * 100)));
+  const vineyard = placeBand(input.vineyardMeters, input.limitMeters);
+  const winery = placeBand(input.wineryMeters, input.limitMeters);
 
-  return { place: phase, percent, vineyardEnter, vineyardLeave, wineryEnter, wineryLeave };
+  return { place: phase, percent, vineyard, winery, vineyardEnter, vineyardLeave, wineryEnter, wineryLeave };
 }
 
 /**
  * End-job marker after a winery arrival.
  * A soft or hard arrival goes red on the first later fix outside the soft band.
  * Parking in the soft band, including just outside the polygon, stays quiet.
- * A manual arrival that never enters the band stays quiet until a later visit does.
+ * A manual arrival never entered that band, but the driver has still said they are at the winery.
+ * After any of those arrivals, driving further away from the closest point raises the same end-job prompt.
  * The winery stop at the start of the job is not this leave.
  */
 export function wineryFinish(input: {
@@ -488,8 +516,49 @@ export function wineryFinish(input: {
 
   const latest = [...samples].reverse().find((fix) => fix.wineryMeters != null);
   const meters = input.latestMeters ?? latest?.wineryMeters ?? null;
-  if (!seenInside || meters == null || meters <= input.limitMeters) return NO_DEPARTURE;
-  return { proximity: 'red', crossedAt: leftAt ?? latestAt, remind: false };
+  if (seenInside) {
+    if (meters == null || meters <= input.limitMeters) return NO_DEPARTURE;
+    return { proximity: 'red', crossedAt: leftAt ?? latestAt, remind: false };
+  }
+  return droveAwayFromWinery(samples, tap, input.step4Fence, input.limitMeters) ?? NO_DEPARTURE;
+}
+
+/**
+ * The driver tapped Arrive winery without entering the soft band, then moved off.
+ * The closest reading at or after that tap is where they said the winery was.
+ * Red once the latest fix is outside the band and at least one band-width further than that closest point.
+ */
+function droveAwayFromWinery(
+  samples: DepartureFix[],
+  tap: string,
+  fence: GateFenceKind | null,
+  limitMeters: number,
+): VineyardDeparture | null {
+  const manual = fence !== 'soft' && fence !== 'hard';
+  let lastBefore: number | null = null;
+  const after: { meters: number; at: string | null }[] = [];
+  for (const fix of samples) {
+    if (fix.wineryMeters == null) continue;
+    const clock = clockOf(fix);
+    if (tap && clock !== '' && clock <= tap) {
+      lastBefore = fix.wineryMeters;
+      continue;
+    }
+    if (tap && clock === '') continue;
+    after.push({ meters: fix.wineryMeters, at: clock || null });
+  }
+
+  const beforeCounts = lastBefore != null && !(manual && lastBefore <= limitMeters);
+  let nearest = beforeCounts ? lastBefore : null;
+  for (const fix of after) {
+    if (nearest == null || fix.meters < nearest) nearest = fix.meters;
+  }
+  const latest = after.length > 0 ? after[after.length - 1] : null;
+  if (nearest == null || latest == null) return null;
+  const gap = Math.max(30, limitMeters);
+  if (latest.meters <= limitMeters || latest.meters < nearest + gap) return null;
+  const crossed = after.find((fix) => fix.meters >= nearest + gap);
+  return { proximity: 'red', crossedAt: crossed?.at ?? latest.at, remind: false };
 }
 
 type DepartureJob = {
@@ -513,7 +582,7 @@ type DepartureSqlRow = {
 
 /** Fixes since gate 1 for each job, oldest first, with metres to the vineyard and the winery. */
 export async function loadDepartureFixes(jobs: DepartureJob[]): Promise<Map<number, DepartureFix[]>> {
-  const wanted = jobs.filter((job) => job.vineyardFence.trim() !== '');
+  const wanted = jobs.filter((job) => job.vineyardFence.trim() !== '' || job.wineryFence.trim() !== '');
   const tracks = new Map<number, DepartureFix[]>();
   if (wanted.length === 0) return tracks;
   const rows = await query<DepartureSqlRow>(
@@ -797,6 +866,359 @@ export async function readJobStart(job: DriverJob): Promise<JobStartPlace> {
   const nearWinery = wineryMeters != null && wineryMeters <= limitMeters;
   const fence: GateFenceKind = !nearWinery ? 'manual' : wineryMeters === 0 ? 'hard' : 'soft';
   return { wineryMeters, vineyardMeters, nearWinery, limitMeters, fence };
+}
+
+/** A stop this long is a real park-up. A shorter hold, such as a traffic light, stays in the same drive. */
+const DRIVE_SETTLE_MINUTES = 5;
+/** Fixes inside this radius of the stop's first point are still at that stop. */
+const DRIVE_STOP_RADIUS_M = 80;
+/** A winery exit and a drive start this close are the same departure. */
+const SAME_DEPARTURE_MINUTES = 5;
+const START_LOOKBACK = '48 hours';
+const START_FIX_CAP = 2500;
+
+const STAMP_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export type StartChoiceId = 'drive' | 'winery' | 'now';
+
+export type StartChoice = {
+  id: StartChoiceId;
+  label: string;
+  note: string | null;
+  /** Verbatim GPS clock. Empty when the choice is the tap itself. */
+  at: string | null;
+  fence: GateFenceKind | null;
+  vineyardMeters: number | null;
+};
+
+export type StartOffer = {
+  message: string;
+  choices: StartChoice[];
+};
+
+type StartFix = {
+  at: string;
+  lat: number;
+  lng: number;
+  wineryMeters: number | null;
+  vineyardMeters: number | null;
+};
+
+function stampMinutes(stamp: string): number | null {
+  const match = stamp.match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/);
+  if (!match) return null;
+  const minutes = Date.UTC(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+    Number(match[4]),
+    Number(match[5]),
+    Number(match[6]),
+  );
+  return Number.isFinite(minutes) ? minutes / 60000 : null;
+}
+
+function minutesApart(earlier: string, later: string): number | null {
+  const a = stampMinutes(earlier);
+  const b = stampMinutes(later);
+  if (a == null || b == null) return null;
+  return Math.abs(b - a);
+}
+
+function speakStamp(stamp: string): string {
+  const match = stamp.match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})/);
+  if (!match) return stamp;
+  const month = STAMP_MONTHS[Number(match[2]) - 1] ?? match[2];
+  return `${Number(match[3])} ${month} ${match[4]}:${match[5]}`;
+}
+
+function haversineMeters(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
+  const radius = 6371000;
+  const fromLat = (a.lat * Math.PI) / 180;
+  const toLat = (b.lat * Math.PI) / 180;
+  const dLat = ((b.lat - a.lat) * Math.PI) / 180;
+  const dLng = ((b.lng - a.lng) * Math.PI) / 180;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(fromLat) * Math.cos(toLat) * Math.sin(dLng / 2) ** 2;
+  return 2 * radius * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+function fenceAtMeters(meters: number | null, limitMeters: number): GateFenceKind {
+  if (meters === 0) return 'hard';
+  if (meters != null && meters <= limitMeters) return 'soft';
+  return 'manual';
+}
+
+/** First fix that leaves the last stop of at least 5 minutes and stays outside it. */
+function lastDriveStart(fixes: StartFix[]): StartFix | null {
+  let depart: StartFix | null = null;
+  let index = 0;
+  while (index < fixes.length) {
+    const anchor = fixes[index];
+    let end = index;
+    while (end + 1 < fixes.length && haversineMeters(anchor, fixes[end + 1]) <= DRIVE_STOP_RADIUS_M) end += 1;
+    const span = minutesApart(anchor.at, fixes[end].at);
+    if (span != null && span >= DRIVE_SETTLE_MINUTES) {
+      let next = end + 1;
+      while (next < fixes.length && haversineMeters(anchor, fixes[next]) <= DRIVE_STOP_RADIUS_M) next += 1;
+      if (next < fixes.length) depart = fixes[next];
+      index = next < fixes.length ? next : fixes.length;
+    } else {
+      index = end + 1;
+    }
+  }
+  return depart;
+}
+
+/** First fix after the latest run inside the winery polygon. */
+function lastWineryExit(fixes: StartFix[]): StartFix | null {
+  let exit: StartFix | null = null;
+  let inside = false;
+  for (const fix of fixes) {
+    if (fix.wineryMeters == null) continue;
+    const nowInside = fix.wineryMeters === 0;
+    if (inside && !nowInside) exit = fix;
+    inside = nowInside;
+  }
+  return exit;
+}
+
+function choiceFromFix(id: StartChoiceId, label: string, note: string | null, fix: StartFix, limitMeters: number): StartChoice {
+  return {
+    id,
+    label,
+    note,
+    at: fix.at,
+    fence: fenceAtMeters(fix.wineryMeters, limitMeters),
+    vineyardMeters: fix.vineyardMeters,
+  };
+}
+
+/**
+ * Earlier starts for a tap made outside the winery.
+ * A drive start and a winery exit within 5 minutes are one departure.
+ * Returns null when GPS has neither time, so the caller keeps the plain confirm.
+ */
+export function startOfferFromFixes(fixes: StartFix[], limitMeters: number): StartOffer | null {
+  const rows = fixes.filter((fix) => fix.at && Number.isFinite(fix.lat) && Number.isFinite(fix.lng));
+  const drive = lastDriveStart(rows);
+  const exit = lastWineryExit(rows);
+  const choices: StartChoice[] = [];
+  const sameDeparture = drive != null && exit != null && (minutesApart(drive.at, exit.at) ?? Number.POSITIVE_INFINITY) <= SAME_DEPARTURE_MINUTES;
+  if (sameDeparture && drive) {
+    choices.push(
+      choiceFromFix(
+        'drive',
+        `Start when you left the winery and started driving · ${speakStamp(drive.at)}`,
+        null,
+        drive,
+        limitMeters,
+      ),
+    );
+  } else {
+    if (drive) {
+      const away = drive.wineryMeters == null || drive.wineryMeters > limitMeters;
+      choices.push(
+        choiceFromFix(
+          'drive',
+          `Start when you started driving · ${speakStamp(drive.at)}`,
+          away ? 'Not at the winery' : null,
+          drive,
+          limitMeters,
+        ),
+      );
+    }
+    if (exit) {
+      choices.push(
+        choiceFromFix('winery', `Start when you left the winery fence · ${speakStamp(exit.at)}`, null, exit, limitMeters),
+      );
+    }
+  }
+  if (choices.length === 0) return null;
+  choices.push({
+    id: 'now',
+    label: 'Start where you are now',
+    note: null,
+    at: null,
+    fence: null,
+    vineyardMeters: null,
+  });
+  return { message: START_AWAY_CHOICE, choices };
+}
+
+/** GPS for this truck over the last 48 hours, oldest first, with metres to this job's two fences. */
+export async function readStartOffer(job: DriverJob, until: string, limitMeters: number): Promise<StartOffer | null> {
+  const wineryFence = (job.winery_geo_fence || job.winery_name)?.trim() || '';
+  const vineyardFence = (job.vineyard_geo_fence || job.vineyard_name)?.trim() || '';
+  const imei = job.imei?.trim() || '';
+  const truck = job.truck_id?.trim() || '';
+  if ((!imei && !truck) || !isPhoneLocalStamp(until)) return null;
+  const rows = await query<{
+    gpstime_nz: string | null;
+    lat: number | null;
+    lng: number | null;
+    winery_meters: number | null;
+    vineyard_meters: number | null;
+  }>(
+    `WITH fixes AS (
+       SELECT c.id,
+              to_char(c.gpstime_nz, 'YYYY-MM-DD HH24:MI:SS') AS gpstime_nz,
+              split_part(c.coordinates, ',', 1)::float8 AS lat,
+              split_part(c.coordinates, ',', 2)::float8 AS lng
+       FROM tbl_current_locations c
+       WHERE c.coordinates ~ '${COORD}'
+         AND c.gpstime_nz IS NOT NULL
+         AND c.gpstime_nz <= $3::timestamp
+         AND c.gpstime_nz >= $3::timestamp - interval '${START_LOOKBACK}'
+         AND (
+           ($1 <> '' AND btrim(c.imei) = $1)
+           OR ($2 <> '' AND lower(btrim(c.truck_id)) = lower(btrim($2)))
+         )
+       ORDER BY c.gpstime_nz DESC, c.id DESC
+       LIMIT ${START_FIX_CAP}
+     )
+     SELECT f.gpstime_nz,
+            f.lat,
+            f.lng,
+            round(MIN(ST_Distance(
+              ST_Transform(ST_Force2D(g.geom), 4326)::geography,
+              ST_SetSRID(ST_MakePoint(f.lng, f.lat), 4326)::geography
+            )) FILTER (WHERE $4 <> '' AND lower(btrim(g.fence_name)) = lower($4)))::int AS winery_meters,
+            round(MIN(ST_Distance(
+              ST_Transform(ST_Force2D(g.geom), 4326)::geography,
+              ST_SetSRID(ST_MakePoint(f.lng, f.lat), 4326)::geography
+            )) FILTER (WHERE $5 <> '' AND lower(btrim(g.fence_name)) = lower($5)))::int AS vineyard_meters
+     FROM fixes f
+     LEFT JOIN tbl_geofences g
+       ON g.geom IS NOT NULL
+      AND (
+        ($4 <> '' AND lower(btrim(g.fence_name)) = lower($4))
+        OR ($5 <> '' AND lower(btrim(g.fence_name)) = lower($5))
+      )
+     GROUP BY f.id, f.gpstime_nz, f.lat, f.lng
+     ORDER BY f.gpstime_nz ASC, f.id ASC`,
+    [imei, truck, until, wineryFence, vineyardFence],
+  );
+  const fixes: StartFix[] = [];
+  for (const row of rows) {
+    const at = row.gpstime_nz?.trim() ?? '';
+    const lat = Number(row.lat);
+    const lng = Number(row.lng);
+    if (!at || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    fixes.push({
+      at,
+      lat,
+      lng,
+      wineryMeters: metersOf(row.winery_meters),
+      vineyardMeters: metersOf(row.vineyard_meters),
+    });
+  }
+  return startOfferFromFixes(fixes, limitMeters);
+}
+
+export type RewindChoiceId = 'fence' | 'now';
+
+export type RewindChoice = {
+  id: RewindChoiceId;
+  label: string;
+  note: string | null;
+  /** Hard GPS clock. Empty when the choice is the tap itself. */
+  at: string | null;
+};
+
+export type RewindOffer = {
+  message: string;
+  choices: RewindChoice[];
+};
+
+const REWIND_COPY: Record<2 | 3 | 4 | 5, { message: string; fence: string; now: string }> = {
+  2: {
+    message: 'You are not near the vineyard. When did you arrive?',
+    fence: 'Enter the vineyard fence',
+    now: 'Arrive where you are now',
+  },
+  3: {
+    message: 'You are not near the vineyard. When did you leave?',
+    fence: 'Leave the vineyard fence',
+    now: 'Depart where you are now',
+  },
+  4: {
+    message: 'You are not near the winery. When did you arrive?',
+    fence: 'Enter the winery fence',
+    now: 'Arrive where you are now',
+  },
+  5: {
+    message: 'You are not near the winery. When should this job end?',
+    fence: 'Leave the winery fence',
+    now: 'End the job now',
+  },
+};
+
+/**
+ * Hard fence time to offer when a tap is outside the soft band.
+ * Arrive uses the hard entrance nearest the tap. Depart and end use the hard exit nearest the tap.
+ * Nothing is offered while the truck is still in or near the fence, or when that crossing is not
+ * after the previous gate and before this tap.
+ */
+export function rewindOfferFromFixes(input: {
+  step: 2 | 3 | 4 | 5;
+  fixes: { at: string; meters: number | null }[];
+  limitMeters: number;
+  clickAt: string;
+  previousAt: string;
+  currentMeters: number | null;
+}): RewindOffer | null {
+  const near = input.currentMeters != null && input.currentMeters <= input.limitMeters;
+  if (near) return null;
+  const edge = input.step === 3 || input.step === 5 ? 'leave' : 'enter';
+  const hardAt = fenceGpsAtClick(input.fixes, input.limitMeters, input.clickAt, edge).hardAt;
+  if (!hardAt) return null;
+  if (hardAt >= input.clickAt) return null;
+  if (input.previousAt && hardAt <= input.previousAt) return null;
+  const copy = REWIND_COPY[input.step];
+  const away =
+    input.currentMeters != null && input.currentMeters > input.limitMeters
+      ? `${input.currentMeters.toLocaleString('en-NZ')} m away`
+      : 'No GPS reading here';
+  return {
+    message: copy.message,
+    choices: [
+      { id: 'fence', label: `${copy.fence} · ${speakStamp(hardAt)}`, note: 'Hard GPS', at: hardAt },
+      { id: 'now', label: copy.now, note: away, at: null },
+    ],
+  };
+}
+
+/** Hard GPS time for this gate, from the previous gate up to the tap. */
+export async function readRewindOffer(
+  job: DriverJob,
+  step: 2 | 3 | 4 | 5,
+  clickAt: string,
+  currentMeters: number | null,
+  limitMeters: number,
+): Promise<RewindOffer | null> {
+  const vineyardFence = (job.vineyard_geo_fence || job.vineyard_name)?.trim() || '';
+  const wineryFence = (job.winery_geo_fence || job.winery_name)?.trim() || '';
+  const fence = step === 4 || step === 5 ? wineryFence : vineyardFence;
+  const previousAt =
+    (step === 2 ? job.step_1_click : step === 3 ? job.step_2_click : step === 4 ? job.step_3_click : job.step_4_click)?.trim() ??
+    '';
+  if (!fence || !isPhoneLocalStamp(clickAt) || (!job.imei?.trim() && !job.truck_id?.trim())) return null;
+  const tracks = await loadDepartureFixes([
+    {
+      id: job.id,
+      imei: job.imei?.trim() || '',
+      truck: job.truck_id?.trim() || '',
+      since: previousAt,
+      until: clickAt,
+      vineyardFence,
+      wineryFence,
+    },
+  ]);
+  const fixes = (tracks.get(job.id) ?? []).map((row) => ({
+    at: row.gpstimeNz?.trim() || '',
+    meters: step === 4 || step === 5 ? row.wineryMeters : row.vineyardMeters,
+  }));
+  return rewindOfferFromFixes({ step, fixes, limitMeters, clickAt, previousAt, currentMeters });
 }
 
 /** Outbound metres stored at step 1, and the vineyard-fence to winery-fence return. */

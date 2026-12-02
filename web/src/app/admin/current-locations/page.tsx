@@ -285,7 +285,6 @@ export default function CurrentLocationsAdminPage() {
   const [busy, setBusy] = useState(false);
   const [pollSeconds, setPollSeconds] = useState('30');
   const [deviceMinutes, setDeviceMinutes] = useState('10');
-  const [driverPollSeconds, setDriverPollSeconds] = useState('30');
   const [driverJobMinutes, setDriverJobMinutes] = useState('10');
   const [confirmAwayMeters, setConfirmAwayMeters] = useState('100');
   const [flushHours, setFlushHours] = useState('72');
@@ -334,7 +333,6 @@ export default function CurrentLocationsAdminPage() {
     if (dirty || !status?.settings) return;
     setPollSeconds(String(status.settings.pollIntervalSeconds));
     setDeviceMinutes(String(Math.round((status.settings.deviceListIntervalSeconds ?? 600) / 60)));
-    setDriverPollSeconds(String(status.settings.driverAppPollSeconds ?? 30));
     setDriverJobMinutes(String(Math.round((status.settings.driverJobPollSeconds ?? 600) / 60)));
     setConfirmAwayMeters(String(status.settings.confirmAwayMeters ?? 100));
     setFlushHours(String(status.settings.flushOlderThanHours));
@@ -351,7 +349,7 @@ export default function CurrentLocationsAdminPage() {
     return {
       pollIntervalSeconds: Number(pollSeconds),
       deviceListIntervalSeconds: Number(deviceMinutes) * 60,
-      driverAppPollSeconds: Number(driverPollSeconds),
+      driverAppPollSeconds: status?.settings?.driverAppPollSeconds ?? 30,
       driverJobPollSeconds: Number(driverJobMinutes) * 60,
       confirmAwayMeters: Number(confirmAwayMeters),
       flushOlderThanHours: Number(flushHours),
@@ -684,7 +682,7 @@ export default function CurrentLocationsAdminPage() {
         <div className="w-full">
           <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">Driver app</p>
           <p className="mt-0.5 max-w-3xl text-xs text-zinc-500">
-            Location is read often. The job list is read on a slow timer. Refresh on the phone asks VWork for new jobs, then reads the queue. The slow timer only reads the queue. These phone reads are database calls, not TrackSolid calls. A parked truck keeps the same GPS time, so that time can be much older than the location check. An arrival click farther than the metre limit asks the driver to confirm.
+            The phone reads stored locations on the same interval as Locations every, 3 seconds after each TrackSolid fetch. The job list is read on a slow timer. Refresh on the phone asks VWork for new jobs, then reads the queue. The slow timer only reads the queue. These phone reads are database calls, not TrackSolid calls. A parked truck keeps the same GPS time, so that time can be much older than the location check. An arrival click farther than the metre limit asks the driver to confirm.
           </p>
         </div>
         <label className="text-sm text-zinc-700 dark:text-zinc-200">
@@ -714,22 +712,6 @@ export default function CurrentLocationsAdminPage() {
           10 min
         </button>
         <label className="text-sm text-zinc-700 dark:text-zinc-200">
-          Check location every
-          <input
-            type="number"
-            min={5}
-            max={3600}
-            step={1}
-            value={driverPollSeconds}
-            onChange={(e) => {
-              setDirty(true);
-              setDriverPollSeconds(e.target.value);
-            }}
-            className="mx-2 w-20 rounded border border-zinc-300 bg-white px-2 py-1.5 text-sm dark:border-zinc-600 dark:bg-zinc-800"
-          />
-          seconds
-        </label>
-        <label className="text-sm text-zinc-700 dark:text-zinc-200">
           Confirm arrival beyond
           <input
             type="number"
@@ -753,8 +735,8 @@ export default function CurrentLocationsAdminPage() {
         >
           Save
         </button>
-        {driverReadLine(driverPollSeconds, driverJobMinutes) && (
-          <p className="w-full text-xs text-zinc-500">{driverReadLine(driverPollSeconds, driverJobMinutes)}</p>
+        {driverReadLine(pollSeconds, driverJobMinutes) && (
+          <p className="w-full text-xs text-zinc-500">{driverReadLine(pollSeconds, driverJobMinutes)}</p>
         )}
       </div>
 

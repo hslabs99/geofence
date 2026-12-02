@@ -62,10 +62,11 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
            winery_name = $7,
            vineyard_name = $8,
            winery_geo_fence = $9,
-           vineyard_geo_fence = $10
+           vineyard_geo_fence = $10,
+           vwork_account = $11
        WHERE id = $1
        RETURNING ${DRIVER_JOB_COLUMNS}`,
-      [jobIdNum, job.jobId, job.truckId, job.imei, job.driver, job.plannedRaw ?? '', job.winery, job.vineyard, job.wineryFence, job.vineyardFence],
+      [jobIdNum, job.jobId, job.truckId, job.imei, job.driver, job.plannedRaw ?? '', job.winery, job.vineyard, job.wineryFence, job.vineyardFence, job.vworkAccount],
     );
     const row = rows[0];
     if (!row) return NextResponse.json({ error: 'Job not found' }, { status: 404 });

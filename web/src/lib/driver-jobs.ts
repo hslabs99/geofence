@@ -13,10 +13,12 @@ export type DriverGateKey = (typeof DRIVER_GATES)[number]['key'];
 export type DriverJob = {
   id: number;
   job_id: string;
-  /** VWork customer. Shown above the job id. */
+  /** VWork customer. The client on the live job header. */
   company_name: string | null;
-  /** VWork group name. Shown above the job id. */
+  /** VWork group name. */
   group_name: string | null;
+  /** VWork template name. Empty on a manual job. */
+  template: string | null;
   truck_id: string | null;
   imei: string | null;
   driver: string | null;
@@ -33,6 +35,10 @@ export type DriverJob = {
   step_1_fence: GateFenceKind | null;
   /** Metres from the GPS fix at step 1 to the vineyard fence. Empty before the job starts, or when that fix is missing. */
   start_vineyard_meters: number | null;
+  /** Last GPS clock at or before a manual start. Verbatim, same digits as gpstime_nz. */
+  step_1_away_gps: string | null;
+  /** Metres from that GPS fix to the winery fence. */
+  step_1_away_meters: number | null;
   truck_rego: string | null;
   trailer_rego: string | null;
   /** Name typed at step 0. Blank on the next job; plates are remembered on the truck. */
@@ -56,8 +62,28 @@ export type DriverJob = {
   step_3_hard_gps: string | null;
   step_4_soft_gps: string | null;
   step_4_hard_gps: string | null;
-  /** VWork account this job was polled from: delegat or others. */
+  /** Last GPS clock at or before a manual vineyard arrival. */
+  step_2_away_gps: string | null;
+  /** Metres from that GPS fix to the vineyard fence. */
+  step_2_away_meters: number | null;
+  /** Last GPS clock at or before a manual vineyard departure. */
+  step_3_away_gps: string | null;
+  step_3_away_meters: number | null;
+  /** Last GPS clock at or before a manual winery arrival. */
+  step_4_away_gps: string | null;
+  /** Metres from that GPS fix to the winery fence. */
+  step_4_away_meters: number | null;
+  /** Pathway for this job: delegat or others. API jobs take it from the feed. A manual job chooses it when created. */
   vwork_account: string | null;
+  /** Field docket number. Delegat jobs, any time before End job. */
+  field_docket_number: string | null;
+  /** Yes or No. Entered any time before End job. */
+  final_load: string | null;
+  /** Yes or No. Entered any time before End job. */
+  contains_mog: string | null;
+  weighbridge_weight: string | null;
+  /** True when a weighbridge docket photo is stored. The photo bytes are not in this row. */
+  has_weighbridge_photo: boolean | null;
 };
 
 export const DRIVER_JOB_COLUMNS = `
@@ -65,6 +91,7 @@ export const DRIVER_JOB_COLUMNS = `
   job_id,
   company_name,
   group_name,
+  template,
   truck_id,
   imei,
   driver,
@@ -78,6 +105,8 @@ export const DRIVER_JOB_COLUMNS = `
   step_1_manual,
   step_1_fence,
   start_vineyard_meters,
+  to_char(step_1_away_gps, 'YYYY-MM-DD HH24:MI:SS') AS step_1_away_gps,
+  step_1_away_meters,
   truck_rego,
   trailer_rego,
   confirmed_driver,
@@ -97,7 +126,18 @@ export const DRIVER_JOB_COLUMNS = `
   to_char(step_3_hard_gps, 'YYYY-MM-DD HH24:MI:SS') AS step_3_hard_gps,
   to_char(step_4_soft_gps, 'YYYY-MM-DD HH24:MI:SS') AS step_4_soft_gps,
   to_char(step_4_hard_gps, 'YYYY-MM-DD HH24:MI:SS') AS step_4_hard_gps,
-  vwork_account
+  to_char(step_2_away_gps, 'YYYY-MM-DD HH24:MI:SS') AS step_2_away_gps,
+  step_2_away_meters,
+  to_char(step_3_away_gps, 'YYYY-MM-DD HH24:MI:SS') AS step_3_away_gps,
+  step_3_away_meters,
+  to_char(step_4_away_gps, 'YYYY-MM-DD HH24:MI:SS') AS step_4_away_gps,
+  step_4_away_meters,
+  vwork_account,
+  field_docket_number,
+  final_load,
+  contains_mog,
+  weighbridge_weight,
+  (weighbridge_photo IS NOT NULL) AS has_weighbridge_photo
 `;
 
 /** Where the truck was when the driver tapped a fence gate. */
@@ -245,6 +285,14 @@ type FenceGpsJob = Pick<
   | 'step_3_hard_gps'
   | 'step_4_soft_gps'
   | 'step_4_hard_gps'
+  | 'step_1_away_gps'
+  | 'step_1_away_meters'
+  | 'step_2_away_gps'
+  | 'step_2_away_meters'
+  | 'step_3_away_gps'
+  | 'step_3_away_meters'
+  | 'step_4_away_gps'
+  | 'step_4_away_meters'
 >;
 
 function gpsStamp(job: FenceGpsJob, step: number, edge: 'soft' | 'hard'): string | null {
@@ -289,35 +337,140 @@ function gapSentence(earlierName: string, earlier: string, laterName: string, la
   return null;
 }
 
-/** Hover text: button time, soft GPS, hard GPS, and the gap between them. */
-export function gateFenceHover(job: FenceGpsJob, step: number): string | null {
+export type GateFenceFacts = {
+  kind: GateFenceKind;
+  /** Verbatim button stamp, or --:-- when the tap has no clock. */
+  button: string;
+  soft: string | null;
+  hard: string | null;
+  verb: 'Entered' | 'Left' | null;
+  /** Capitalised gap between the soft stamp and the hard stamp. */
+  fenceGap: string | null;
+  /** Capitalised gap between the button stamp and the GPS stamp shown on the gate. */
+  buttonGap: string | null;
+  /** Last GPS clock at or before a manual tap. Verbatim. */
+  awayGps: string | null;
+  /** How far that fix was from the target fence, or null when the distance was not stored. */
+  awayLabel: string | null;
+  note: string | null;
+};
+
+function awayDistance(meters: number, place: 'vineyard' | 'winery'): string {
+  if (meters === 0) return `At the ${place} fence`;
+  const shown = meters.toLocaleString('en-NZ');
+  const unit = meters === 1 ? 'metre' : 'metres';
+  return `${shown} ${unit} from the ${place} fence`;
+}
+
+function awaySnapshot(
+  job: FenceGpsJob,
+  step: number,
+): { gps: string | null; label: string | null } {
+  const place = step === 2 || step === 3 ? 'vineyard' : 'winery';
+  const gps =
+    step === 1
+      ? job.step_1_away_gps
+      : step === 2
+        ? job.step_2_away_gps
+        : step === 3
+          ? job.step_3_away_gps
+          : step === 4
+            ? job.step_4_away_gps
+            : null;
+  const meters =
+    step === 1
+      ? job.step_1_away_meters
+      : step === 2
+        ? job.step_2_away_meters
+        : step === 3
+          ? job.step_3_away_meters
+          : step === 4
+            ? job.step_4_away_meters
+            : null;
+  const stamp = gps?.trim() || null;
+  const distance = meters == null || !Number.isFinite(Number(meters)) ? null : awayDistance(Math.round(Number(meters)), place);
+  return { gps: stamp, label: distance };
+}
+
+function capitalSentence(sentence: string | null): string | null {
+  if (!sentence) return null;
+  return sentence.charAt(0).toUpperCase() + sentence.slice(1);
+}
+
+/** Button time, soft GPS, hard GPS, and the gap between them. Null when this gate has no fence story. */
+export function gateFenceFacts(job: FenceGpsJob, step: number): GateFenceFacts | null {
   const kind = gateActivity(job, step);
   if (step === 1 && kind === 'manual') {
-    const button = job.step_1_click?.trim() || '--:--';
-    return `Button ${button}. Started away from the winery. The trip to the vineyard is measured from this location.`;
+    const away = awaySnapshot(job, 1);
+    return {
+      kind,
+      button: job.step_1_click?.trim() || '--:--',
+      soft: null,
+      hard: null,
+      verb: null,
+      fenceGap: null,
+      buttonGap: null,
+      awayGps: away.gps,
+      awayLabel: away.label,
+      note: away.label
+        ? `Started away from the winery. ${away.label}. The trip to the vineyard is measured from this location.`
+        : 'Started away from the winery. The trip to the vineyard is measured from this location.',
+    };
   }
   if (kind == null || (step !== 2 && step !== 3 && step !== 4)) return null;
   const clickKey = step === 2 ? 'step_2_click' : step === 3 ? 'step_3_click' : 'step_4_click';
   const click = job[clickKey]?.trim() || '';
   const button = click || '--:--';
-  if (kind === 'manual') return `Button ${button}. Outside the soft fence, so there is no GPS fence time.`;
+  if (kind === 'manual') {
+    const away = awaySnapshot(job, step);
+    return {
+      kind,
+      button,
+      soft: null,
+      hard: null,
+      verb: null,
+      fenceGap: null,
+      buttonGap: null,
+      awayGps: away.gps,
+      awayLabel: away.label,
+      note: away.label
+        ? `Outside the soft fence. ${away.label}.`
+        : 'Outside the soft fence, so there is no GPS fence time.',
+    };
+  }
   const soft = gpsStamp(job, step, 'soft');
   const hard = gpsStamp(job, step, 'hard');
-  const verb = step === 3 ? 'Left' : 'Entered';
-  const parts = [
-    `Button ${button}`,
-    soft ? `${verb} the soft fence ${soft}` : 'No soft fence time',
-    hard ? `${verb} the hard fence ${hard}` : 'No hard fence time',
-  ];
-  if (soft && hard) {
-    const between = gapSentence('the soft fence', soft, 'the hard fence', hard);
-    if (between) parts.push(between.charAt(0).toUpperCase() + between.slice(1));
-  }
   const shown = kind === 'hard' ? hard : soft;
-  if (shown && click) {
-    const between = gapSentence('the button', click, 'the GPS', shown);
-    if (between) parts.push(between.charAt(0).toUpperCase() + between.slice(1));
+  return {
+    kind,
+    button,
+    soft,
+    hard,
+    verb: step === 3 ? 'Left' : 'Entered',
+    fenceGap: soft && hard ? capitalSentence(gapSentence('the soft fence', soft, 'the hard fence', hard)) : null,
+    buttonGap: shown && click ? capitalSentence(gapSentence('the button', click, 'the GPS', shown)) : null,
+    awayGps: null,
+    awayLabel: null,
+    note: null,
+  };
+}
+
+/** Hover text: button time, soft GPS, hard GPS, and the gap between them. */
+export function gateFenceHover(job: FenceGpsJob, step: number): string | null {
+  const facts = gateFenceFacts(job, step);
+  if (!facts) return null;
+  if (facts.kind === 'manual') {
+    const gps = facts.awayGps ? ` Last GPS ${facts.awayGps}.` : '';
+    return `Button ${facts.button}.${gps} ${facts.note}`;
   }
+  const verb = facts.verb ?? 'Entered';
+  const parts = [
+    `Button ${facts.button}`,
+    facts.soft ? `${verb} the soft fence ${facts.soft}` : 'No soft fence time',
+    facts.hard ? `${verb} the hard fence ${facts.hard}` : 'No hard fence time',
+  ];
+  if (facts.fenceGap) parts.push(facts.fenceGap);
+  if (facts.buttonGap) parts.push(facts.buttonGap);
   return `${parts.join('. ')}.`;
 }
 

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import {
   drainVworkGateUpdates,
+  flushSentVworkGateUpdates,
   listVworkGateUpdates,
   loadVworkGateUpdateSettings,
   retryFailedVworkGateUpdates,
@@ -12,7 +13,7 @@ import {
 
 async function snapshot() {
   await loadVworkGateUpdateSettings();
-  const listed = await listVworkGateUpdates(100);
+  const listed = await listVworkGateUpdates(1000);
   return { ...vworkGateUpdateStatus(), ...listed, settings: { intervalSeconds: vworkGateUpdateStatus().intervalSeconds } };
 }
 
@@ -26,7 +27,7 @@ export async function GET() {
   }
 }
 
-/** POST: start | stop | once | settings | retry-failed */
+/** POST: start | stop | once | settings | retry-failed | flush-sent */
 export async function POST(request: Request) {
   try {
     const body = (await request.json()) as { action?: string; intervalSeconds?: number };
@@ -51,7 +52,11 @@ export async function POST(request: Request) {
       const retried = await retryFailedVworkGateUpdates();
       return NextResponse.json({ ok: true, retried, ...(await snapshot()) });
     }
-    return NextResponse.json({ error: 'action must be start, stop, once, settings, or retry-failed' }, { status: 400 });
+    if (action === 'flush-sent') {
+      const flushed = await flushSentVworkGateUpdates();
+      return NextResponse.json({ ok: true, flushed, ...(await snapshot()) });
+    }
+    return NextResponse.json({ error: 'action must be start, stop, once, settings, retry-failed, or flush-sent' }, { status: 400 });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: message }, { status: 500 });

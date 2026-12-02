@@ -23,6 +23,7 @@ type FeedJob = {
   delivery_winery: string | null;
   customer: string | null;
   group_name: string | null;
+  template: string | null;
   truck_id: string | null;
   truck_rego: string | null;
   trailer_rego: string | null;
@@ -148,7 +149,7 @@ export async function enqueueVworkFeedJobs(): Promise<VworkFeedQueueResult> {
   await linkQueuedJobsToVwork();
   const pending = await query<FeedJob>(
     `SELECT f.account, f.job_id, f.worker, f.driver_name, f.status, f.planned_start_time,
-            f.vineyard_name, f.delivery_winery, f.customer, f.group_name, f.truck_id, f.truck_rego, f.trailer_rego,
+            f.vineyard_name, f.delivery_winery, f.customer, f.group_name, f.template, f.truck_id, f.truck_rego, f.trailer_rego,
             f.step_1_name, f.step_2_name, f.step_3_name, f.step_4_name, f.step_5_name
      FROM vwork_job_feed f
      WHERE ${feedJobNotQueued('f.job_id')}
@@ -199,11 +200,11 @@ export async function enqueueVworkFeedJobs(): Promise<VworkFeedQueueResult> {
     const inserted = await execute(
       `INSERT INTO tbl_driver_jobs (
          job_id, truck_id, imei, driver, planned_start_time, winery_name, vineyard_name,
-         winery_geo_fence, vineyard_geo_fence, truck_rego, trailer_rego, vwork_account, company_name, group_name, vwork_job_id,
+         winery_geo_fence, vineyard_geo_fence, truck_rego, trailer_rego, vwork_account, company_name, group_name, template, vwork_job_id,
          vwork_step_1_name, vwork_step_2_name, vwork_step_3_name, vwork_step_4_name, vwork_step_5_name
        )
        SELECT $1, $2, $3, $4, CAST(NULLIF($5, '') AS timestamp without time zone), $6, $7, $8, $9,
-              $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20
+              $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21
        WHERE ${feedJobNotQueued('$1')}`,
       [
         job.job_id,
@@ -220,6 +221,7 @@ export async function enqueueVworkFeedJobs(): Promise<VworkFeedQueueResult> {
         job.account,
         job.customer?.trim() || null,
         job.group_name?.trim() || null,
+        job.template?.trim() || null,
         job.job_id,
         job.step_1_name,
         job.step_2_name,

@@ -38,6 +38,19 @@ function nzNowStamp(now: Date): string {
   return `${pick('year')}-${pick('month')}-${pick('day')} ${pick('hour')}:${pick('minute')}:${pick('second')}`;
 }
 
+/** HH:MM:SS on the same New Zealand wall clock the GPS stamps use. Display only. */
+export function nzClockLabel(now = new Date()): string {
+  return nzNowStamp(now).slice(11);
+}
+
+/** Seconds from an earlier wall-clock stamp to a later one. Display only; nothing is stored. */
+export function secondsBetweenStamps(later: string | null | undefined, earlier: string | null | undefined): number | null {
+  const after = wallMs(later);
+  const before = wallMs(earlier);
+  if (after == null || before == null) return null;
+  return Math.round((after - before) / 1000);
+}
+
 /** Seconds since this New Zealand clock stamp. Display only; nothing is stored. */
 export function locationAgeSeconds(nzStamp: string | null | undefined, now = new Date()): number | null {
   const then = wallMs(nzStamp);

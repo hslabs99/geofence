@@ -4,12 +4,14 @@ import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import LocationServiceStatus from '@/components/LocationServiceStatus';
 import ApproachMeters, { useJobApproach } from '@/components/driver/ApproachMeters';
+import JourneyFields from '@/components/driver/JourneyFields';
 import { DriverLink } from '@/components/driver/driver-nav';
 import DriverDiversionControl from '@/components/driver/DriverDiversionControl';
 import DriverJobLog from '@/components/driver/DriverJobLog';
 import GateSpeechPlayer from '@/components/driver/GateSpeechPlayer';
 import GateTrack from '@/components/driver/GateTrack';
 import { DRIVER_GATES, completedGateCount, gateActivity, gateClock, gateFenceHover, gateShownGps, jobDetailsConfirmed, phoneLocalStamp, wineryArrivalEta, type DriverJob, type JobLegs } from '@/lib/driver-jobs';
+import type { JourneyCaptureKey } from '@/lib/journey-capture';
 import { staffActorPayload } from '@/lib/staff-session';
 
 export type DriverScreenMode = 'control' | 'watch' | null;
@@ -56,11 +58,20 @@ function ProximityMark({ kind, reminded, title: titleOverride }: { kind: 'yellow
   );
 }
 
-function FenceLine({ label, name, jobId }: { label: string; name: string | null; jobId: number }) {
+function FenceLine({
+  label,
+  name,
+  jobId,
+  pending,
+}: {
+  label: string;
+  name: string | null;
+  jobId: number;
+  /** Shown before a location is stored. Map and Route stay visible and do not open. */
+  pending?: boolean;
+}) {
   const fence = name?.trim() ?? '';
-  const mapHref = fence
-    ? `/driver/map?job=${jobId}&fence=${encodeURIComponent(fence)}`
-    : null;
+  const mapHref = !pending && fence ? `/driver/map?job=${jobId}&fence=${encodeURIComponent(fence)}` : null;
   return (
     <div className="flex items-center justify-between gap-3 border-t border-[#eaecf0] py-3 first:border-t-0">
       <div className="min-w-0">
@@ -75,6 +86,15 @@ function FenceLine({ label, name, jobId }: { label: string; name: string | null;
           <a href={`${mapHref}&route=1`} target="_blank" rel="noopener noreferrer" className="text-base font-semibold text-[#175cd3]">
             Route
           </a>
+        </div>
+      ) : pending ? (
+        <div className="flex shrink-0 gap-3">
+          <span className="text-base font-semibold text-[#98a2b3]" title="No location yet">
+            Map
+          </span>
+          <span className="text-base font-semibold text-[#98a2b3]" title="No location yet">
+            Route
+          </span>
         </div>
       ) : null}
     </div>
@@ -91,6 +111,8 @@ function JobDetails({ job }: { job: DriverJob }) {
       </summary>
       <FenceLine label="Vineyard geofence" name={job.vineyard_geo_fence} jobId={job.id} />
       <FenceLine label="Winery geofence" name={job.winery_geo_fence} jobId={job.id} />
+      <FenceLine label="Vineyard hazards" name={null} jobId={job.id} pending />
+      <FenceLine label="Vineyard entrance" name={null} jobId={job.id} pending />
     </details>
   );
 }
@@ -114,7 +136,8 @@ function ConfirmJobDetails({
   const [driverName, setDriverName] = useState('');
   const [truckRego, setTruckRego] = useState(plates?.truckRego ?? job.truck_rego?.trim() ?? '');
   const [trailerRego, setTrailerRego] = useState(plates?.trailerRego ?? job.trailer_rego?.trim() ?? '');
-  const ready = driverName.trim() !== '' && truckRego.trim() !== '';
+  const truckId = job.truck_id?.trim() ?? '';
+  const ready = driverName.trim() !== '' && truckRego.trim() !== '' && truckId !== '';
 
   if (confirmed) {
     const summary = [job.confirmed_driver, job.truck_rego, job.trailer_rego]
@@ -144,8 +167,9 @@ function ConfirmJobDetails({
     >
       <p className="text-lg font-semibold text-[#1c2430]">Step 0 · Confirm job details</p>
       <p className="mt-1 text-sm leading-snug text-[#667085]">
-        Enter your name for this job. Check the truck and trailer registrations.
+        Enter your name for this job. Check the truck and trailer registrations. A blank trailer is saved as NA.
       </p>
+      <p className="mt-3 text-sm text-[#344054]">Truck ID {truckId || 'is missing, so this job cannot start.'}</p>
       <label className="mt-3 block text-xs font-medium uppercase tracking-wide text-[#667085]">
         Driver name
         <input
@@ -173,7 +197,7 @@ function ConfirmJobDetails({
           onChange={(event) => setTrailerRego(event.target.value)}
           disabled={watch || saving}
           autoCapitalize="characters"
-          placeholder="Leave blank if there is no trailer"
+          placeholder="Blank is saved as NA"
           className="mt-1 h-12 w-full rounded-xl border border-[#d0d5dd] px-3 text-base font-normal normal-case tracking-normal text-[#1c2430] placeholder:text-[#98a2b3] disabled:bg-[#f2f4f7]"
         />
       </label>
@@ -210,7 +234,17 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
   const [savingStep, setSavingStep] = useState<number | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [resetting, setResetting] = useState(false);
-  const [confirm, setConfirm] = useState<{ kind: 'diversion' | 'gate'; step: number; message: string } | null>(null);
+  const [confirm, setConfirm] = useState<
+    | { kind: 'diversion' | 'gate'; step: number; message: string }
+    | { kind: 'fields'; step: number; message: string; missing: JourneyCaptureKey[] }
+    | {
+        kind: 'start' | 'rewind';
+        step: number;
+        message: string;
+        choices: { id: string; label: string; note: string | null }[];
+      }
+  | null>(null);
+  const [fieldFocus, setFieldFocus] = useState<JourneyCaptureKey | null>(null);
   const [diversionRefresh, setDiversionRefresh] = useState(0);
   const [view, setView] = useState<'job' | 'log'>('job');
   const [jobPollMs, setJobPollMs] = useState(600_000);
@@ -354,7 +388,15 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
     }
   }
 
-  async function passGate(step: number, options?: { confirmed?: boolean; endDiversion?: boolean }) {
+  async function passGate(
+    step: number,
+    options?: {
+      confirmed?: boolean;
+      endDiversion?: boolean;
+      startChoice?: 'drive' | 'winery' | 'now';
+      rewindChoice?: 'fence' | 'now';
+    },
+  ) {
     if (!job || watch) return;
     if (control && !staffActorPayload()) {
       setError('Sign in as an admin to control this job.');
@@ -371,12 +413,45 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
           at: phoneLocalStamp(),
           confirmed: options?.confirmed === true,
           endDiversion: options?.endDiversion === true,
+          startChoice: options?.startChoice,
+          rewindChoice: options?.rewindChoice,
           ...staffFields(),
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error ?? res.statusText);
       if (options?.endDiversion) setDiversionRefresh((n) => n + 1);
+      if (
+        data?.needsConfirm &&
+        (data.kind === 'start' || data.kind === 'rewind') &&
+        typeof data.message === 'string' &&
+        Array.isArray(data.choices)
+      ) {
+        const allowed = data.kind === 'start' ? ['drive', 'winery', 'now'] : ['fence', 'now'];
+        const choices = data.choices.filter(
+          (choice: { id?: unknown; label?: unknown }) =>
+            typeof choice.id === 'string' && allowed.includes(choice.id) && typeof choice.label === 'string',
+        );
+        setConfirm({
+          kind: data.kind,
+          step,
+          message: data.message,
+          choices: choices.map((choice: { id: string; label: string; note?: unknown }) => ({
+            id: choice.id,
+            label: choice.label,
+            note: typeof choice.note === 'string' ? choice.note : null,
+          })),
+        });
+        return;
+      }
+      if (data?.needsConfirm && data.kind === 'fields' && typeof data.message === 'string') {
+        const allowed: JourneyCaptureKey[] = ['fieldDocket', 'photo', 'weight', 'finalLoad', 'containsMog'];
+        const missing = Array.isArray(data.missing)
+          ? data.missing.filter((key: unknown): key is JourneyCaptureKey => typeof key === 'string' && allowed.includes(key as JourneyCaptureKey))
+          : [];
+        setConfirm({ kind: 'fields', step, message: data.message, missing });
+        return;
+      }
       if (data?.needsConfirm && typeof data.message === 'string') {
         setConfirm({
           kind: data.kind === 'diversion' ? 'diversion' : 'gate',
@@ -572,12 +647,21 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
               reading={approach.reading}
               loading={approach.loading}
               tripMeters={tripMeters}
-              corner={<DriverDiversionControl jobId={job.id} refreshKey={diversionRefresh} embedded readOnly={watch} control={control} />}
             />
-          ) : (
-            <DriverDiversionControl jobId={job.id} refreshKey={diversionRefresh} readOnly={watch} control={control} />
-          )}
+          ) : null}
+          <div className="mx-4 mb-1 flex items-center justify-end gap-1 overflow-x-auto">
+            <DriverDiversionControl jobId={job.id} refreshKey={diversionRefresh} embedded readOnly={watch} control={control} />
+          </div>
           <div className="flex flex-col gap-3 px-4 py-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+            <JourneyFields
+              jobId={id}
+              job={job}
+              watch={watch}
+              staff={staffFields()}
+              focus={fieldFocus}
+              onFocusHandled={() => setFieldFocus(null)}
+              onSaved={setJob}
+            />
             <ConfirmJobDetails
               key={`${job.id}:${job.step_0_click ?? 'open'}`}
               job={job}
@@ -656,6 +740,58 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
             <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/45 p-4" role="dialog" aria-modal="true">
               <div className="w-full max-w-[22rem] rounded-2xl bg-white p-5 shadow-xl">
                 <p className="text-lg leading-snug text-[#1c2430]">{confirm.message}</p>
+                {confirm.kind === 'start' || confirm.kind === 'rewind' ? (
+                  <div className="mt-5 flex flex-col gap-2">
+                    {confirm.choices.map((choice) => (
+                      <button
+                        key={choice.id}
+                        type="button"
+                        disabled={savingStep != null}
+                        onClick={() =>
+                          void passGate(
+                            confirm.step,
+                            confirm.kind === 'start'
+                              ? { startChoice: choice.id as 'drive' | 'winery' | 'now' }
+                              : { rewindChoice: choice.id as 'fence' | 'now' },
+                          )
+                        }
+                        className={`min-h-12 rounded-2xl px-3 py-2 text-left text-base font-semibold disabled:opacity-60 ${
+                          choice.id === 'now' ? 'bg-[#e4e7ec] text-[#1c2430]' : 'bg-[#1f9d55] text-white'
+                        }`}
+                      >
+                        <span className="block">{choice.label}</span>
+                        {choice.note ? <span className={`mt-0.5 block text-sm font-medium ${choice.id === 'now' ? 'text-[#475467]' : 'text-white/90'}`}>{choice.note}</span> : null}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => void declineGate(confirm)}
+                      className="h-12 rounded-2xl bg-white text-base font-semibold text-[#475467]"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : confirm.kind === 'fields' ? (
+                  <div className="mt-5 flex flex-col gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFieldFocus(confirm.missing[0] ?? null);
+                        setConfirm(null);
+                      }}
+                      className="h-12 rounded-2xl bg-[#1f9d55] text-base font-semibold text-white"
+                    >
+                      Enter them
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirm(null)}
+                      className="h-12 rounded-2xl bg-[#e4e7ec] text-base font-semibold text-[#1c2430]"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
                 <div className="mt-5 flex gap-3">
                   <button
                     type="button"
@@ -681,6 +817,7 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
                     {savingStep === confirm.step ? 'Saving…' : confirm.kind === 'diversion' ? 'End diversion' : 'Yes'}
                   </button>
                 </div>
+                )}
               </div>
             </div>
           )}

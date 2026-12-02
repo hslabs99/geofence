@@ -1,8 +1,7 @@
 'use client';
 
 import { useEffect, useState, type ReactNode } from 'react';
-
-const POLL_MS = 30_000;
+import { driverReadWaitMs } from '@/lib/driver-read-schedule';
 
 export type ApproachReading = {
   active?: boolean;
@@ -19,7 +18,10 @@ export type ApproachReading = {
   limitMeters?: number;
   gpstimeNz?: string | null;
   fetchedAt?: string | null;
-  driverAppPollSeconds?: number;
+  running?: boolean;
+  intervalSeconds?: number;
+  serverNowMs?: number;
+  nextReadAtMs?: number | null;
   error?: string;
 };
 
@@ -28,36 +30,36 @@ export function useJobApproach(jobId: number, done: number) {
   const watching = done === 1 || done === 2 || done === 3 || done === 4;
   const [reading, setReading] = useState<ApproachReading | null>(null);
   const [loading, setLoading] = useState(watching);
-  const [pollMs, setPollMs] = useState(POLL_MS);
 
   useEffect(() => {
     if (!watching || !jobId) return;
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
 
     async function load() {
       try {
         const res = await fetch(`/api/driver-jobs/${jobId}/approach`, { cache: 'no-store' });
         const data = (await res.json()) as ApproachReading;
+        const arrived = Date.now();
         if (!res.ok) throw new Error(data?.error ?? res.statusText);
-        if (!cancelled) {
-          setReading(data);
-          const seconds = data?.driverAppPollSeconds;
-          if (typeof seconds === 'number' && seconds >= 5) setPollMs(seconds * 1000);
-        }
+        if (cancelled) return;
+        setReading(data);
+        timer = setTimeout(() => void load(), driverReadWaitMs(data, arrived));
       } catch (err) {
-        if (!cancelled) setReading({ active: true, error: err instanceof Error ? err.message : String(err) });
+        if (cancelled) return;
+        setReading({ active: true, error: err instanceof Error ? err.message : String(err) });
+        timer = setTimeout(() => void load(), 10_000);
       } finally {
         if (!cancelled) setLoading(false);
       }
     }
 
     void load();
-    const timer = setInterval(() => void load(), pollMs);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      if (timer) clearTimeout(timer);
     };
-  }, [jobId, watching, done, pollMs]);
+  }, [jobId, watching, done]);
 
   return { reading: watching ? reading : null, loading: watching && loading };
 }

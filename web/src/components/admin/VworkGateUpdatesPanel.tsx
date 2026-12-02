@@ -18,6 +18,7 @@ type Row = {
   winery_name: string | null;
   vineyard_name: string | null;
   truck_id: string | null;
+  action?: string | null;
 };
 
 const GATE_STATUSES = [
@@ -26,6 +27,7 @@ const GATE_STATUSES = [
   ['sent', 'Sent'],
   ['failed', 'Failed'],
   ['skipped', 'Skipped'],
+  ['held', 'Held'],
 ] as const;
 
 const API_OPTIONS = [
@@ -41,6 +43,7 @@ type Counts = {
   sent: number;
   failed: number;
   skipped: number;
+  held: number;
 };
 
 type Status = {
@@ -72,6 +75,15 @@ function statusLabel(status: string): string {
   return GATE_STATUSES.find(([value]) => value === status)?.[1] ?? status;
 }
 
+function statusBadgeClass(status: string): string {
+  if (status === 'sent') return 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200';
+  if (status === 'failed') return 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200';
+  if (status === 'skipped') return 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200';
+  if (status === 'held') return 'bg-violet-100 text-violet-900 dark:bg-violet-900/40 dark:text-violet-200';
+  if (status === 'sending') return 'bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-200';
+  return 'bg-zinc-200 text-zinc-800 dark:bg-zinc-700 dark:text-zinc-100';
+}
+
 function accountLabel(account: string | null): string {
   if (account === 'others') return 'Others';
   if (account === 'delegat') return 'Delegat';
@@ -97,6 +109,7 @@ export function VworkGateUpdatesPanel({
   const [tick, setTick] = useState(0);
   const [statusFilter, setStatusFilter] = useState('');
   const [apiFilter, setApiFilter] = useState('');
+  const [jobFilter, setJobFilter] = useState('');
 
   const load = useCallback(() => {
     fetch('/api/admin/vwork-gate-updates', { cache: 'no-store' })
@@ -132,7 +145,13 @@ export function VworkGateUpdatesPanel({
     setIntervalSeconds(String(status.intervalSeconds));
   }, [dirty, status]);
 
-  async function act(action: 'start' | 'stop' | 'once' | 'settings' | 'retry-failed') {
+  async function act(action: 'start' | 'stop' | 'once' | 'settings' | 'retry-failed' | 'flush-sent') {
+    if (action === 'flush-sent') {
+      const sent = status?.counts.sent ?? 0;
+      if (sent === 0) return;
+      const ok = window.confirm(`Remove ${sent} sent ${sent === 1 ? 'row' : 'rows'} from the log? Queued, failed, skipped, and held rows stay.`);
+      if (!ok) return;
+    }
     setBusy(true);
     setActing(action);
     setError(null);
@@ -158,19 +177,21 @@ export function VworkGateUpdatesPanel({
   const waiting = (counts?.queued ?? 0) + (counts?.sending ?? 0);
   const needsRetry = (counts?.failed ?? 0) + (counts?.skipped ?? 0);
   const nextIn = countdown(status, tick);
+  const jobQuery = jobFilter.trim().toLowerCase();
   const rows = useMemo(() => {
     return (status?.rows ?? []).filter((row) => {
       if (statusFilter && row.status !== statusFilter) return false;
       if (apiFilter && (row.vwork_account ?? '') !== apiFilter) return false;
+      if (jobQuery && !(row.job_id ?? '').toLowerCase().includes(jobQuery)) return false;
       return true;
     });
-  }, [status?.rows, statusFilter, apiFilter]);
+  }, [status?.rows, statusFilter, apiFilter, jobQuery]);
 
   return (
     <div className="mt-4">
       <p className="max-w-3xl text-sm text-zinc-600 dark:text-zinc-400">
         {view === 'queue'
-          ? 'Queue of driver stage taps. Start and stop this service on Services. Process queue now sends every waiting row straight away.'
+          ? 'Every driver stage tap stays here, whether VWork has taken it or not. Status shows what happened to that gate. A manual job is held: the row arrives so it can be checked, and it is not sent because that job is not in VWork. A job reset clears that job in VWork and writes the clear as a finished log, from step 5 back to step 1. Those rows are not waiting, so the next tap on this job, and every other job, sends on its own. Flush completed removes the sent rows when you no longer need them. Start and stop this service on Services.'
           : 'Sends a driver stage tap to the VWork job it came from. The tap itself only writes a row in this queue. Process queue now sends every waiting row straight away. The timer is the automatic cycle, and once a minute is enough for that. The queue itself is under VWork API → Gate updates.'}
       </p>
       {error && (
@@ -241,6 +262,16 @@ export function VworkGateUpdatesPanel({
         >
           Retry failed
         </button>
+        {view === 'queue' && (
+        <button
+          type="button"
+          disabled={busy || (counts?.sent ?? 0) === 0}
+          onClick={() => void act('flush-sent')}
+          className="rounded border border-zinc-300 px-3 py-1.5 text-sm disabled:opacity-50 dark:border-zinc-600"
+        >
+          {acting === 'flush-sent' ? 'Flushing…' : 'Flush completed'}
+        </button>
+        )}
       </div>
       <p className="mt-3 text-sm text-zinc-700 dark:text-zinc-200">
         <span className={status?.running ? 'font-medium text-emerald-700 dark:text-emerald-400' : 'font-medium text-amber-700 dark:text-amber-400'}>
@@ -257,7 +288,7 @@ export function VworkGateUpdatesPanel({
         {status?.lastRunAt ? ` Last run ${status.lastRunAt}.` : ''}
       </p>
       <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-300">
-        {waiting} waiting, {counts?.sent ?? 0} sent, {counts?.failed ?? 0} failed, {counts?.skipped ?? 0} skipped.
+        {waiting} waiting, {counts?.sent ?? 0} sent, {counts?.failed ?? 0} failed, {counts?.skipped ?? 0} skipped, {counts?.held ?? 0} held.
       </p>
       {status?.lastSummary && <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-300">{status.lastSummary}</p>}
       {status?.lastError && <p className="mt-1 text-sm text-red-700 dark:text-red-300">{status.lastError}</p>}
@@ -266,7 +297,18 @@ export function VworkGateUpdatesPanel({
         <table className="min-w-full text-left text-xs">
           <thead className="sticky top-0 z-10 bg-zinc-100 dark:bg-zinc-800">
             <tr>
-              {['Stage', 'Job', 'Winery', 'Vineyard', 'Truck'].map((heading) => (
+              <th className="px-2 py-2 align-top font-medium text-zinc-500">Stage</th>
+              <th className="px-2 py-2 align-top font-medium text-zinc-500">
+                Job
+                <input
+                  aria-label="Job"
+                  value={jobFilter}
+                  onChange={(event) => setJobFilter(event.target.value)}
+                  placeholder="Job id"
+                  className={filterSelectClass}
+                />
+              </th>
+              {['Winery', 'Vineyard', 'Truck'].map((heading) => (
                 <th key={heading} className="px-2 py-2 align-top font-medium text-zinc-500">{heading}</th>
               ))}
               <th className="px-2 py-2 align-top font-medium text-zinc-500">
@@ -316,10 +358,13 @@ export function VworkGateUpdatesPanel({
                 </td>
               </tr>
             ) : (
-              rows.map((row) => (
-                <tr key={row.id} className="border-t border-zinc-100 align-top dark:border-zinc-800">
+              rows.map((row, index) => {
+                const previous = index > 0 ? rows[index - 1] : null;
+                const newJob = !previous || (previous.job_id ?? '') !== (row.job_id ?? '');
+                return (
+                <tr key={row.id} className={`align-top ${newJob ? 'border-t-2 border-zinc-300 dark:border-zinc-600' : 'border-t border-zinc-100 dark:border-zinc-800'}`}>
                   <td className="px-2 py-1.5">
-                    <div>Step {row.step} · {row.step_title}</div>
+                    <div>{row.action === 'clear' ? `Reset clear · Step ${row.step}` : `Step ${row.step}`} · {row.step_title}</div>
                     <div className="mt-0.5 font-mono text-[11px] text-zinc-500">Stage time {row.stage_at}</div>
                   </td>
                   <td className="px-2 py-1.5 font-mono">{row.job_id || '—'}</td>
@@ -330,11 +375,16 @@ export function VworkGateUpdatesPanel({
                   <td className="whitespace-nowrap px-2 py-1.5 font-mono">{row.received_at}</td>
                   <td className="whitespace-nowrap px-2 py-1.5 font-mono">{row.executed_at || '—'}</td>
                   <td className="px-2 py-1.5">
-                    <div>{statusLabel(row.status)}</div>
-                    {row.error ? <div className="mt-0.5 max-w-xl whitespace-pre-wrap text-[11px] leading-snug text-red-700 dark:text-red-300">{row.error}</div> : null}
+                    <div className={`inline-block rounded px-1.5 py-0.5 text-[11px] font-semibold ${statusBadgeClass(row.status)}`}>{statusLabel(row.status)}</div>
+                    {row.error ? (
+                      <div className={`mt-0.5 max-w-xl whitespace-pre-wrap text-[11px] leading-snug ${row.status === 'held' ? 'text-zinc-600 dark:text-zinc-300' : 'text-red-700 dark:text-red-300'}`}>
+                        {row.error}
+                      </div>
+                    ) : null}
                   </td>
                 </tr>
-              ))
+                );
+              })
             )}
           </tbody>
         </table>

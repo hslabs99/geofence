@@ -1,12 +1,16 @@
 'use client';
 
+import { type CSSProperties, type ReactNode } from 'react';
+import { GatePointCard, GpsInfoCard, useClickCard, type GpsTruckTip } from '@/components/driver/FleetHover';
 import { useLocationAge } from '@/components/driver/useLocationAge';
-import type { GpsGhost } from '@/lib/gate-proximity';
+import type { GpsGhost, GpsPlaceBand } from '@/lib/gate-proximity';
 import { DRIVER_GATES, completedGateCount, gateActivity, gateClock, gateFenceHover, gateShownGps, gateStartDate, minutesBetween, secondsBetween, truckStage, wineryArrivalEta, type DriverJob, type GateFenceKind, type TruckLoad } from '@/lib/driver-jobs';
 
-function TruckIcon({ load }: { load: TruckLoad }) {
+export type { GpsTruckTip };
+
+function TruckIcon({ load, scale = 1 }: { load: TruckLoad; scale?: number }) {
   return (
-    <svg width="44" height="26" viewBox="0 0 48 28" aria-hidden="true" className="text-[#1f9d55]">
+    <svg width={44 * scale} height={26 * scale} viewBox="0 0 48 28" aria-hidden="true" className="text-[#1f9d55]">
       <rect x="1.5" y="3.5" width="27" height="14" rx="1.4" fill="#f7f8fa" stroke="currentColor" strokeWidth="1.6" />
       {load === 'half' && <rect x="3.2" y="10.6" width="23.6" height="5.5" fill="currentColor" />}
       {load === 'full' && <rect x="3.2" y="5.2" width="23.6" height="10.9" fill="currentColor" />}
@@ -223,7 +227,9 @@ function PhoneGateTrack({
             className="absolute top-0 z-[2] flex w-[4.6rem] -translate-x-1/2 flex-col items-center"
             style={{ left: `${done * 20}%` }}
           >
-            <TruckIcon load={stage.load} />
+            <div className="mt-2.5">
+              <TruckIcon load={stage.load} scale={0.5} />
+            </div>
             {journey?.active ? null : (
               <span className="mt-0.5 whitespace-pre-line text-center text-[9px] font-bold leading-tight text-[#1f9d55]">
                 {stage.label}
@@ -294,10 +300,11 @@ function LiveGateDot({
   const complete = step <= done;
   const activity = complete ? gateActivity(job, step) : null;
   const gps = activity ? gateShownGps(job, step) : null;
-  const hover = activity ? gateFenceHover(job, step) : null;
+  const hoverText = activity ? gateFenceHover(job, step) : null;
   const estimate = !complete && step === 4 && eta ? (eta.match(/(\d{2}:\d{2})$/)?.[1] ?? eta) : null;
   const stamp = job[gate.key];
   const startedOn = step === 1 && complete ? gateStartDate(stamp) : null;
+  const card = useClickCard();
   const face = activity
     ? fenceCircleClass(activity)
     : complete
@@ -309,25 +316,53 @@ function LiveGateDot({
           : estimate
             ? 'border-2 border-dashed border-[#1f9d55] bg-[#f7f8fa] text-[10px] font-semibold text-[#1f9d55]'
             : 'border-2 border-dashed border-[#c5ccd6] bg-[#f7f8fa] text-[11px] font-medium text-[#b0b7c3]';
+  const label = hoverText
+    ? `Gate ${step} ${gate.title}. ${hoverText}`
+    : complete
+      ? `Gate ${step} ${gate.title}. Tapped ${stamp?.trim() || 'with no time stored'}`
+      : `Gate ${step} ${gate.title}. Not tapped yet`;
   return (
-    <div className="relative z-[2] flex flex-col items-center" title={hover ?? undefined}>
-      <div className={`flex h-9 w-9 items-center justify-center rounded-full ${face}`}>
-        {complete ? gateClock(stamp) : estimate ?? '--:--'}
+    <>
+      <div
+        role="button"
+        tabIndex={0}
+        className="relative z-[2] flex cursor-pointer flex-col items-center"
+        aria-label={label}
+        aria-expanded={card.open}
+        onClick={(event) => card.pick(event)}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return;
+          event.preventDefault();
+          card.pick(event);
+        }}
+      >
+        <div className={`flex h-9 w-9 items-center justify-center rounded-full transition hover:ring-2 hover:ring-[#175cd3] hover:ring-offset-2 hover:ring-offset-[#f3f5f7] ${card.open ? 'ring-2 ring-[#175cd3] ring-offset-2 ring-offset-[#f3f5f7]' : ''} ${face}`}>
+          {complete ? gateClock(stamp) : estimate ?? '--:--'}
+        </div>
+        {alert === 'yellow' || alert === 'red' ? (
+          <span className={`mt-1 text-[8px] font-bold uppercase leading-none ${alert === 'red' ? 'text-[#b42318]' : 'text-[#b54708]'}`}>
+            {alert === 'red' ? 'Hard' : 'Soft'}
+          </span>
+        ) : activity ? (
+          <FenceWord kind={activity} gps={gps} />
+        ) : startedOn ? (
+          <span className="mt-1 whitespace-nowrap text-[9px] font-semibold leading-none text-[#344054]">
+            {startedOn}
+          </span>
+        ) : (
+          <span className="mt-1 block h-[8px]" />
+        )}
       </div>
-      {alert === 'yellow' || alert === 'red' ? (
-        <span className={`mt-1 text-[8px] font-bold uppercase leading-none ${alert === 'red' ? 'text-[#b42318]' : 'text-[#b54708]'}`}>
-          {alert === 'red' ? 'Hard' : 'Soft'}
-        </span>
-      ) : activity ? (
-        <FenceWord kind={activity} gps={gps} />
-      ) : startedOn ? (
-        <span className="mt-1 whitespace-nowrap text-[9px] font-semibold leading-none text-[#344054]" title={stamp ?? undefined}>
-          {startedOn}
-        </span>
-      ) : (
-        <span className="mt-1 block h-[8px]" />
-      )}
-    </div>
+      <GatePointCard
+        open={card.open}
+        anchor={card.anchor}
+        nodeRef={card.nodeRef}
+        onDismiss={card.close}
+        job={job}
+        step={step}
+        alert={alert}
+      />
+    </>
   );
 }
 
@@ -358,6 +393,7 @@ function RoadLeg({
   eta,
   minutes,
   title,
+  brief,
 }: {
   /** Outbound line starts at the gate 1 rim. The return road runs between the two places. */
   connect: 'from-previous' | 'between';
@@ -369,6 +405,7 @@ function RoadLeg({
   eta: string | null;
   minutes: number | null;
   title: string;
+  brief: TruckBrief | null;
 }) {
   const snapped = snappedShare(truck ? percent : null);
   const reach = connect === 'from-previous' ? RIM_REACH : 0;
@@ -410,24 +447,103 @@ function RoadLeg({
         </div>
       )}
       {truck && (
-        <div className="absolute z-[2] flex w-[4.6rem] -translate-x-1/2 flex-col items-center" style={{ top: 2, left: truckLeft }}>
+        <TruckBriefAnchor
+          brief={brief}
+          className="absolute z-[2] flex w-[4.6rem] -translate-x-1/2 flex-col items-center"
+          style={{ top: 2, left: truckLeft }}
+        >
           <TruckIcon load={load} />
-        </div>
+        </TruckBriefAnchor>
       )}
     </div>
   );
 }
 
-function GhostTruck() {
+type TruckBrief = {
+  tip: GpsTruckTip | null;
+  ghost: GpsGhost | null;
+};
+
+function TruckBriefAnchor({
+  brief,
+  className,
+  style,
+  children,
+}: {
+  brief: TruckBrief | null;
+  className?: string;
+  style?: CSSProperties;
+  children: ReactNode;
+}) {
+  const card = useClickCard();
+  if (!brief) {
+    return (
+      <div className={className} style={style}>
+        {children}
+      </div>
+    );
+  }
   return (
-    <span className="relative z-[2] block" title="GPS position. Driver taps do not move this truck.">
-      <svg width="28" height="16" viewBox="0 0 48 28" aria-hidden="true" className="text-[#667085]">
-        <rect x="1.5" y="3.5" width="27" height="14" rx="1.4" fill="#f3f5f7" stroke="currentColor" strokeWidth="2.2" />
-        <path d="M28.6 8.8h5.4l6.2 4.4v4.3H28.6V8.8z" fill="currentColor" />
-        <circle cx="12" cy="21.6" r="2.7" fill="currentColor" />
-        <circle cx="36.5" cy="21.6" r="2.7" fill="currentColor" />
-      </svg>
-    </span>
+    <div
+      role="button"
+      tabIndex={0}
+      aria-label="Show this truck GPS fix"
+      aria-expanded={card.open}
+      className={`cursor-pointer ${className ?? ''}`}
+      style={style}
+      onClick={(event) => card.pick(event)}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        card.pick(event);
+      }}
+    >
+      {children}
+      <GpsInfoCard
+        open={card.open}
+        anchor={card.anchor}
+        nodeRef={card.nodeRef}
+        onDismiss={card.close}
+        tip={brief.tip}
+        ghost={brief.ghost}
+      />
+    </div>
+  );
+}
+
+function GhostMark({ band }: { band: GpsPlaceBand }) {
+  const tone = band === 'hard' ? 'text-[#3f6212]' : band === 'soft' ? 'text-[#b54708]' : 'text-[#667085]';
+  return (
+    <svg width="28" height="16" viewBox="0 0 48 28" aria-hidden="true" className={tone}>
+      <rect x="1.5" y="3.5" width="27" height="14" rx="1.4" fill="#f3f5f7" stroke="currentColor" strokeWidth="2.2" />
+      <path d="M28.6 8.8h5.4l6.2 4.4v4.3H28.6V8.8z" fill="currentColor" />
+      <circle cx="12" cy="21.6" r="2.7" fill="currentColor" />
+      <circle cx="36.5" cy="21.6" r="2.7" fill="currentColor" />
+    </svg>
+  );
+}
+
+function GpsTruck({
+  tip,
+  band = null,
+  onPick,
+}: {
+  tip: GpsTruckTip;
+  band?: GpsPlaceBand | null;
+  onPick: (event: { currentTarget: HTMLElement; clientX?: number }) => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={tip.gpstimeNz ? `GPS fix ${tip.gpstimeNz}` : 'GPS fix'}
+      className="relative z-[3] inline-flex cursor-pointer rounded p-0.5 hover:bg-white"
+      onClick={(event) => {
+        event.stopPropagation();
+        onPick(event);
+      }}
+    >
+      <GhostMark band={band ?? null} />
+    </button>
   );
 }
 
@@ -445,7 +561,7 @@ function GhostFenceStamp({
     const shown = clock && clock !== '--:--' ? clock : '';
     if (!shown) return null;
     return (
-      <span className={`block rounded bg-[#f3f5f7] px-0.5 text-[8px] font-bold leading-none tabular-nums ${tone}`} title={`${word} ${verb.toLowerCase()} the fence · ${at}`}>
+      <span className={`block rounded bg-[#f3f5f7] px-0.5 text-[8px] font-bold leading-none tabular-nums ${tone}`} aria-label={`${word} ${verb.toLowerCase()} the fence at ${at}`}>
         {mark} {shown}
       </span>
     );
@@ -461,54 +577,180 @@ function GhostFenceStamp({
   );
 }
 
+/** Shared top of the GPS line, so a taller place cell still meets the road. */
+const GPS_LINE = 26;
+const GPS_ROW = 'relative min-h-[3.5rem]';
+
 function GhostLine() {
-  return <div className="pointer-events-none absolute inset-x-0 top-1/2 h-px bg-[#98a2b3]" />;
+  return <div className="pointer-events-none absolute inset-x-0 h-px bg-[#98a2b3]" style={{ top: GPS_LINE }} />;
 }
 
-function GhostTruckAt({ percent }: { percent: number | null }) {
+function GhostTruckAt({
+  percent,
+  tip,
+  onPick,
+}: {
+  percent: number | null;
+  tip: GpsTruckTip;
+  onPick: (event: { currentTarget: HTMLElement; clientX?: number }) => void;
+}) {
   const snapped = snappedShare(percent);
   return (
-    <div className="absolute top-1/2 z-[2] -translate-x-1/2 -translate-y-1/2" style={{ left: `${snapped}%` }}>
-      <GhostTruck />
+    <div className="absolute z-[2] -translate-x-1/2 -translate-y-1/2" style={{ top: GPS_LINE, left: `${snapped}%` }}>
+      <GpsTruck tip={tip} onPick={onPick} />
+    </div>
+  );
+}
+
+/** The GPS truck is drawn in a place container when the latest fix is in that band. */
+function gpsTruckSite(ghost: GpsGhost): 'vineyard' | 'winery' | 'out' | 'back' | 'away' {
+  if (ghost.place === 'vineyard' || (ghost.vineyard && ghost.place === 'out')) return 'vineyard';
+  if (ghost.place === 'winery' || ghost.winery) return ghost.place === 'away' ? 'away' : 'winery';
+  if (ghost.place === 'away') return 'away';
+  if (ghost.place === 'back') return 'back';
+  return 'out';
+}
+
+/**
+ * Outer pill is the soft band. Inner pill is the hard fence.
+ * The truck drives into the outer container, then fully into the inner one.
+ */
+function GpsNest({
+  name,
+  band,
+  truckHere,
+  leftInside,
+  enter,
+  leave,
+  tip,
+  onPick,
+}: {
+  name: 'Vineyard' | 'Winery';
+  band: GpsPlaceBand;
+  truckHere: boolean;
+  leftInside: boolean;
+  enter: { softAt: string | null; hardAt: string | null };
+  leave: { softAt: string | null; hardAt: string | null };
+  tip: GpsTruckTip;
+  onPick: (event: { currentTarget: HTMLElement; clientX?: number }) => void;
+}) {
+  const inSoft = band === 'soft' || band === 'hard';
+  const inHard = band === 'hard';
+  const hardTruck = truckHere && inHard;
+  const softTruck = truckHere && !inHard;
+  return (
+    <div
+      tabIndex={0}
+      className={`flex h-9 cursor-pointer items-center rounded-full border-2 px-1 hover:ring-2 hover:ring-[#175cd3] ${inSoft ? 'border-[#b54708] bg-[#fff6eb]' : 'border-[#d0d5dd] bg-[#f7f8fa]'}`}
+      aria-label={`${name} GPS zone. Soft entrance, hard entrance, and the last fix.`}
+      onClick={(event) => onPick(event)}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        onPick(event);
+      }}
+    >
+      <div className="flex w-8 shrink-0 justify-center">
+        {softTruck && !leftInside ? (
+          <GpsTruck tip={tip} band="soft" onPick={onPick} />
+        ) : (
+          <span className={`text-[8px] font-bold uppercase leading-none ${inSoft ? 'text-[#b54708]' : 'text-[#98a2b3]'}`}>Soft</span>
+        )}
+      </div>
+      <div className="min-w-0 flex-1 text-center">
+        <GhostFenceStamp softAt={enter.softAt} hardAt={enter.hardAt} verb="Entered" />
+      </div>
+      <div
+        className={`flex h-7 min-w-[3.6rem] shrink-0 items-center justify-center rounded-full border-2 px-1 ${inHard ? 'border-[#3f6212] bg-[#eef6e8]' : 'border-[#c5ccd6] bg-white'}`}
+        aria-label={`${name} hard fence`}
+      >
+        {hardTruck ? <GpsTruck tip={tip} band="hard" onPick={onPick} /> : (
+          <span className={`text-[8px] font-bold uppercase leading-none ${inHard ? 'text-[#3f6212]' : 'text-[#98a2b3]'}`}>Hard</span>
+        )}
+      </div>
+      <div className="min-w-0 flex-1 text-center">
+        <GhostFenceStamp softAt={leave.softAt} hardAt={leave.hardAt} verb="Left" />
+      </div>
+      <div className="flex w-8 shrink-0 justify-center">
+        {softTruck && leftInside ? <GpsTruck tip={tip} band="soft" onPick={onPick} /> : null}
+      </div>
     </div>
   );
 }
 
 /** Grey GPS cells. They share the driver-track columns, so the times sit under the same gates. */
-function GpsGhostCells({ ghost }: { ghost: GpsGhost }) {
+function GpsGhostCells({
+  ghost,
+  tip,
+}: {
+  ghost: GpsGhost;
+  tip: GpsTruckTip;
+}) {
+  const site = gpsTruckSite(ghost);
+  const card = useClickCard();
+  const lane = GPS_ROW;
   return (
     <>
-      <div className="relative flex min-h-7 items-center justify-center" aria-hidden="true">
+      <div className={lane} aria-label="GPS lane">
         <GhostLine />
-        <span className="relative z-[2] rounded bg-[#f3f5f7] px-0.5 text-[8px] font-bold uppercase tracking-wide text-[#667085]">GPS</span>
+        <span
+          className="absolute left-1/2 z-[2] -translate-x-1/2 -translate-y-1/2 rounded bg-[#f3f5f7] px-0.5 text-[8px] font-bold uppercase tracking-wide text-[#667085]"
+          style={{ top: GPS_LINE }}
+        >
+          GPS
+        </span>
       </div>
-      <div className="relative min-h-7">
+      <div className={lane} aria-label="GPS lane to the vineyard">
         <GhostLine />
-        {ghost.place === 'out' ? <GhostTruckAt percent={ghost.percent} /> : null}
+        {site === 'out' ? <GhostTruckAt percent={ghost.percent} tip={tip} onPick={card.pick} /> : null}
       </div>
-      <div
-        className="relative grid min-h-7 items-center border-2 border-transparent px-1.5"
-        style={{ gridTemplateColumns: POD_COLS }}
-        aria-label="GPS position. Driver taps do not move this truck. Soft and hard fence times are stamped here."
-      >
+      <div className={lane} aria-label="Vineyard GPS">
         <GhostLine />
-        <GhostFenceStamp softAt={ghost.vineyardEnter.softAt} hardAt={ghost.vineyardEnter.hardAt} verb="Entered" />
-        <div className="relative z-[2] flex justify-center">{ghost.place === 'vineyard' ? <GhostTruck /> : null}</div>
-        <GhostFenceStamp softAt={ghost.vineyardLeave.softAt} hardAt={ghost.vineyardLeave.hardAt} verb="Left" />
-      </div>
-      <div className="relative min-h-7">
-        <GhostLine />
-        {ghost.place === 'back' ? <GhostTruckAt percent={ghost.percent} /> : null}
-      </div>
-      <div className="relative grid min-h-7 items-center border-2 border-transparent px-1.5" style={{ gridTemplateColumns: POD_COLS }}>
-        <GhostLine />
-        <GhostFenceStamp softAt={ghost.wineryEnter.softAt} hardAt={ghost.wineryEnter.hardAt} verb="Entered" />
-        <div className="relative z-[2] flex justify-center">{ghost.place === 'winery' ? <GhostTruck /> : null}</div>
-        <div className="relative z-[2] flex flex-col items-center">
-          {ghost.place === 'away' ? <GhostTruck /> : null}
-          <GhostFenceStamp softAt={ghost.wineryLeave.softAt} hardAt={ghost.wineryLeave.hardAt} verb="Left" />
+        <div className="absolute inset-x-0.5 z-[2] -translate-y-1/2" style={{ top: GPS_LINE }}>
+          <GpsNest
+            name="Vineyard"
+            band={ghost.vineyard}
+            truckHere={site === 'vineyard'}
+            leftInside={Boolean(ghost.vineyardLeave.hardAt)}
+            enter={ghost.vineyardEnter}
+            leave={ghost.vineyardLeave}
+            tip={tip}
+            onPick={card.pick}
+          />
         </div>
       </div>
+      <div className={lane} aria-label="GPS lane to the winery">
+        <GhostLine />
+        {site === 'back' ? <GhostTruckAt percent={ghost.percent} tip={tip} onPick={card.pick} /> : null}
+      </div>
+      <div className={lane} aria-label="Winery GPS">
+        <GhostLine />
+        <div className="absolute inset-x-0.5 z-[2] -translate-y-1/2" style={{ top: GPS_LINE, right: site === 'away' ? 30 : 2 }}>
+          <GpsNest
+            name="Winery"
+            band={site === 'away' ? null : ghost.winery}
+            truckHere={site === 'winery'}
+            leftInside={Boolean(ghost.wineryLeave.hardAt)}
+            enter={ghost.wineryEnter}
+            leave={ghost.wineryLeave}
+            tip={tip}
+            onPick={card.pick}
+          />
+        </div>
+        {site === 'away' ? (
+          <div className="absolute right-0 z-[3] -translate-y-1/2" style={{ top: GPS_LINE }}>
+            <GpsTruck tip={tip} onPick={card.pick} />
+          </div>
+        ) : null}
+      </div>
+      <GpsInfoCard
+        open={card.open}
+        anchor={card.anchor}
+        nodeRef={card.nodeRef}
+        onDismiss={card.close}
+        tip={tip}
+        ghost={ghost}
+      />
     </>
   );
 }
@@ -524,12 +766,14 @@ function LiveGateTrack({
   journey,
   checkpoint,
   ghost,
+  gpsTip,
 }: {
   job: DriverJob;
   placeNames?: { vineyard?: string | null; winery?: string | null } | null;
   journey?: JourneyMeters | null;
   checkpoint?: CheckpointMark;
   ghost?: GpsGhost | null;
+  gpsTip?: GpsTruckTip | null;
 }) {
   const done = completedGateCount(job);
   const stage = truckStage(done);
@@ -543,6 +787,7 @@ function LiveGateTrack({
   const backMinutes = done > 3 ? minutesBetween(job.step_3_click, job.step_4_click) : null;
   const unloadMinutes = done > 4 ? minutesBetween(job.step_4_click, job.step_5_click) : null;
   const load = stage?.load ?? 'empty';
+  const brief: TruckBrief = { tip: gpsTip ?? null, ghost: ghost ?? null };
 
   return (
     <div className="bg-[#f3f5f7] px-1 pb-2 pt-2">
@@ -589,18 +834,16 @@ function LiveGateTrack({
           eta={journey?.active === 'out' ? journey.eta : null}
           minutes={outMinutes}
           title={OUT_TITLE}
+          brief={brief}
         />
-        <div
-          className="relative z-[1] rounded-full border-2 border-[#3f6212] bg-[#eef6e8] px-1.5 py-1"
-          title="Inside the vineyard. The truck waits here between arriving and leaving."
-        >
+        <div className="relative z-[1] rounded-full border-2 border-[#3f6212] bg-[#eef6e8] px-1.5 py-1">
           <div className="grid items-start" style={{ gridTemplateColumns: POD_COLS }}>
             <LiveGateDot job={job} step={2} alert={alertFor(2)} eta={eta} />
             <div className="flex flex-col items-center">
               {done === 2 && (
-                <div style={{ marginTop: -4 }}>
+                <TruckBriefAnchor brief={brief} style={{ marginTop: -4 }}>
                   <TruckIcon load={load} />
-                </div>
+                </TruckBriefAnchor>
               )}
               <VineyardStay job={job} />
             </div>
@@ -617,21 +860,19 @@ function LiveGateTrack({
           eta={journey?.active === 'back' ? journey.eta : null}
           minutes={backMinutes}
           title={BACK_TITLE}
+          brief={brief}
         />
-        <div
-          className="relative z-[1] rounded-full border-2 border-[#3f6212] bg-[#eef6e8] px-1.5 py-1"
-          title="Inside the winery. The truck waits here between arriving and the end of the job."
-        >
+        <div className="relative z-[1] rounded-full border-2 border-[#3f6212] bg-[#eef6e8] px-1.5 py-1">
           <div className="grid items-start" style={{ gridTemplateColumns: POD_COLS }}>
             <LiveGateDot job={job} step={4} alert={alertFor(4)} eta={eta} />
             <div className="flex flex-col items-center">
               {done === 4 && (
-                <div style={{ marginTop: -4 }}>
+                <TruckBriefAnchor brief={brief} className="flex flex-col items-center" style={{ marginTop: -4 }}>
                   <TruckIcon load={load} />
                   <span className="mt-0.5 block whitespace-pre-line text-center text-[9px] font-bold leading-tight text-[#1f9d55]">
                     Unloading
                   </span>
-                </div>
+                </TruckBriefAnchor>
               )}
               {unloadMinutes != null && (
                 <div className="mt-1 text-center">
@@ -643,7 +884,7 @@ function LiveGateTrack({
             <LiveGateDot job={job} step={5} alert={alertFor(5)} eta={eta} />
           </div>
         </div>
-        {ghost ? <GpsGhostCells ghost={ghost} /> : null}
+        {ghost && gpsTip ? <GpsGhostCells ghost={ghost} tip={gpsTip} /> : null}
       </div>
     </div>
   );
@@ -663,6 +904,8 @@ export default function GateTrack({
   checkpoint?: CheckpointMark;
   /** Staff listing. GPS truck and fence times, drawn under the driver track. */
   ghost?: GpsGhost | null;
+  /** Staff listing. Hover and click details for the grey GPS truck. */
+  gpsTip?: GpsTruckTip | null;
 }) {
   if (live) {
     return (
@@ -672,6 +915,7 @@ export default function GateTrack({
         journey={props.journey}
         checkpoint={props.checkpoint}
         ghost={props.ghost}
+        gpsTip={props.gpsTip}
       />
     );
   }

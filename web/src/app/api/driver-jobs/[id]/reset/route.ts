@@ -4,6 +4,7 @@ import { clearDriverJobLog, recordStaffControl } from '@/lib/driver-job-log';
 import { ensureTblDriverJobsSchema } from '@/lib/ensure-tbl-driver-jobs-schema';
 import { DRIVER_JOB_COLUMNS, phoneLocalStamp, type DriverJob } from '@/lib/driver-jobs';
 import { staffActorFromBody } from '@/lib/job-actor';
+import { resetVworkGatesForJob } from '@/lib/vwork-gate-queue';
 
 /** POST: clear step click times so the job can be tested again. */
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -46,7 +47,24 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
            step_4_hard_gps = NULL,
            step_2_gps_done = NULL,
            step_3_gps_done = NULL,
-           step_4_gps_done = NULL
+           step_4_gps_done = NULL,
+           step_1_away_gps = NULL,
+           step_1_away_meters = NULL,
+           step_1_away_done = NULL,
+           step_2_away_gps = NULL,
+           step_2_away_meters = NULL,
+           step_2_away_done = NULL,
+           step_3_away_gps = NULL,
+           step_3_away_meters = NULL,
+           step_3_away_done = NULL,
+           step_4_away_gps = NULL,
+           step_4_away_meters = NULL,
+           step_4_away_done = NULL,
+           final_load = NULL,
+           contains_mog = NULL,
+           weighbridge_weight = NULL,
+           weighbridge_photo = NULL,
+           field_docket_number = NULL
        WHERE id = $1
        RETURNING ${DRIVER_JOB_COLUMNS}`,
       [jobId],
@@ -55,6 +73,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     if (!row) return NextResponse.json({ error: 'Job not found' }, { status: 404 });
     const at = phoneLocalStamp();
     await clearDriverJobLog(jobId, at);
+    await resetVworkGatesForJob({ driverJobId: jobId, jobId: row.job_id, stageAt: at });
     if (actor) {
       await recordStaffControl({ driverJobId: jobId, at, detail: 'Reset the job', actor });
     }

@@ -33,6 +33,7 @@ export default function DriverLoginPage() {
             email: data.user?.email,
             userType: 'Driver',
             driverName: data.user?.driverName ?? data.user?.firstname ?? null,
+            surname: data.user?.surname ?? null,
             ...(truckRego != null && { truckRego }),
           }),
         );

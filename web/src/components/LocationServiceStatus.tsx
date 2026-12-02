@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { useDriverNavOptional } from '@/components/driver/driver-nav';
-import { useLocationAge } from '@/components/driver/useLocationAge';
+import { nzClockLabel, useLocationAge } from '@/components/driver/useLocationAge';
 import { GEODATA_USER_STORAGE_KEY } from '@/contexts/ViewModeContext';
+import { driverReadRemainSec, driverReadWaitMs } from '@/lib/driver-read-schedule';
 
 type Row = {
   id: number;
@@ -20,6 +21,8 @@ type Row = {
 type Status = {
   running: boolean;
   intervalSeconds: number;
+  serverNowMs?: number;
+  nextReadAtMs?: number | null;
   driverAppPollSeconds?: number;
   lastPolltime: string | null;
   truckId: string | null;
@@ -70,22 +73,33 @@ function reading(status: Status | null, truckId: string | null): string {
   return 'A newer poll has a row for another truck. This truck was not in that poll.';
 }
 
-export default function LocationServiceStatus({ variant, inline = false }: { variant: 'phone' | 'staff'; inline?: boolean }) {
+export default function LocationServiceStatus({
+  variant,
+  inline = false,
+  align = 'end',
+  look = 'meter',
+}: {
+  variant: 'phone' | 'staff';
+  inline?: boolean;
+  align?: 'start' | 'end';
+  /** Queue is the small GPS caption and draining bar on the job list. */
+  look?: 'meter' | 'queue';
+}) {
   const routePath = usePathname();
   const driverNav = useDriverNavOptional();
   const pathname = driverNav?.pathname ?? routePath;
   const [status, setStatus] = useState<Status | null>(null);
   const [open, setOpen] = useState(false);
   const [truckId, setTruckId] = useState<string | null>(null);
-  const [pollMs, setPollMs] = useState(variant === 'phone' ? 30_000 : 10_000);
-  const [cycleStart, setCycleStart] = useState<number | null>(null);
+  const [receivedAt, setReceivedAt] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const fillRef = useRef(0);
   const gpsStamp = status?.truck?.gpstime_nz || status?.latest?.gpstime_nz || null;
-  const gpsAge = useLocationAge(variant === 'phone' ? gpsStamp : null);
 
   const hidden = variant === 'phone' && pathname === '/driver';
   const onJob = /^\/driver\/job\//.test(pathname);
-  const idle = hidden || (variant === 'phone' && onJob && !inline);
+  const onJobsList = pathname === '/driver/home';
+  const idle = hidden || (variant === 'phone' && !inline && (onJob || onJobsList));
 
   useEffect(() => {
     if (idle) return;
@@ -133,69 +147,123 @@ export default function LocationServiceStatus({ variant, inline = false }: { var
   useEffect(() => {
     if (idle) return;
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
     async function load() {
       try {
         const query = truckId ? `?truck=${encodeURIComponent(truckId)}` : '';
         const res = await fetch(`/api/current-locations/status${query}`, { cache: 'no-store' });
         const data = (await res.json()) as Status;
+        const arrived = Date.now();
         if (!res.ok) throw new Error(data?.error ?? res.statusText);
-        if (!cancelled) {
-          setStatus(data);
-          if (variant === 'phone') {
-            setCycleStart(Date.now());
-            if (typeof data?.driverAppPollSeconds === 'number' && data.driverAppPollSeconds >= 5) {
-              setPollMs(data.driverAppPollSeconds * 1000);
-            }
-          }
-        }
+        if (cancelled) return;
+        setStatus(data);
+        setReceivedAt(arrived);
+        if (variant === 'phone') timer = setTimeout(() => void load(), driverReadWaitMs(data, arrived));
       } catch {
-        if (!cancelled) setStatus(null);
+        if (cancelled) return;
+        setStatus(null);
+        if (variant === 'phone') timer = setTimeout(() => void load(), 10_000);
       }
     }
+
     void load();
-    const id = setInterval(load, variant === 'phone' ? pollMs : 10_000);
+    if (variant === 'phone') {
+      return () => {
+        cancelled = true;
+        if (timer) clearTimeout(timer);
+      };
+    }
+    const id = setInterval(() => void load(), 10_000);
     return () => {
       cancelled = true;
       clearInterval(id);
+      if (timer) clearTimeout(timer);
     };
-  }, [idle, pollMs, truckId, variant]);
+  }, [idle, truckId, variant]);
 
   useEffect(() => {
-    if (idle || variant !== 'phone' || status?.running !== true) return;
-    const id = setInterval(() => setNow(Date.now()), 100);
+    if (idle || variant !== 'phone') return;
+    const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
-  }, [idle, status?.running, variant]);
+  }, [idle, variant]);
 
   if (idle) return null;
 
   const running = status?.running === true;
   const label = variant === 'phone' ? (running ? 'GPS polling' : 'GPS stopped') : running ? 'Service running' : 'Service stopped';
   const dot = running ? 'bg-[#12b76a]' : 'bg-[#f04438]';
-  const spanMs = Math.max(5000, pollMs);
-  const fill = running && cycleStart != null ? Math.max(0, Math.min(1, 1 - (now - cycleStart) / spanMs)) : 0;
-  const remainSec = Math.max(0, Math.ceil((fill * spanMs) / 1000));
-
+  const remainSec = variant === 'phone' ? driverReadRemainSec(status, receivedAt ?? now, now) : null;
+  const intervalSeconds = Math.max(5, status?.intervalSeconds ?? 30);
+  const fill = remainSec == null ? 0 : Math.max(0, Math.min(1, remainSec / intervalSeconds));
+  const clockNow = nzClockLabel(new Date(now));
   const gpsClock = gpsStamp?.match(/(\d{2}:\d{2}:\d{2})/)?.[1] ?? null;
-  const gpsCaption = gpsClock ? `${gpsClock}${gpsAge != null ? ` · ${gpsAge}s` : ''}` : 'No GPS';
+  const countLabel = remainSec == null ? '—' : String(remainSec);
 
+  const alignStart = align === 'start';
+  const draining = fill <= fillRef.current;
+  fillRef.current = fill;
   const button =
-    variant === 'phone' ? (
-      <div className="flex w-[6.5rem] shrink-0 flex-col">
+    variant === 'phone' && look === 'queue' ? (
+      <div className="flex w-28 shrink-0 flex-col gap-1">
+        <p className="text-right font-mono text-[11px] leading-none tabular-nums text-ink" title={gpsStamp ?? undefined}>
+          <span className="text-muted">GPS </span>
+          {gpsClock ?? '—'}
+        </p>
         <button
           type="button"
           onClick={() => setOpen(true)}
-          title={running ? `Next location check in ${remainSec}s` : 'GPS polling is stopped'}
-          aria-label={running ? 'GPS polling' : 'GPS stopped'}
-          className="relative h-[1.125rem] w-full overflow-hidden bg-[#e4e7ec]"
+          title={
+            running
+              ? `Next location check in ${remainSec ?? 0}s. TrackSolid fetches every ${intervalSeconds}s. This check is 3 seconds after each fetch.`
+              : 'GPS polling is stopped'
+          }
+          aria-label={gpsClock ? `GPS ${gpsClock}` : 'GPS unavailable'}
+          className="w-full rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
         >
-          {running ? (
-            <span className="absolute inset-y-0 right-0 bg-[#c9efd6]" style={{ width: `${fill * 100}%` }} />
-          ) : (
-            <span className="absolute inset-0 bg-[#fecdca]" />
-          )}
+          <span
+            role="progressbar"
+            aria-label="Time until next GPS refresh"
+            aria-valuemin={0}
+            aria-valuemax={intervalSeconds}
+            aria-valuenow={remainSec ?? 0}
+            aria-valuetext={remainSec == null ? 'GPS polling is stopped' : `${remainSec} seconds`}
+            className="relative block h-1.5 overflow-hidden rounded-full bg-line"
+          >
+            <span
+              className={`absolute inset-y-0 left-0 rounded-full bg-brand ${draining ? 'transition-[width] duration-1000 ease-linear' : ''}`}
+              style={{ width: `${fill * 100}%` }}
+            />
+          </span>
         </button>
-        <p className="mt-0.5 truncate text-right text-[9px] font-medium leading-none tabular-nums text-[#667085]" title={gpsStamp ?? undefined}>
-          {gpsCaption}
+      </div>
+    ) : variant === 'phone' ? (
+      <div className={`flex w-[5.5rem] shrink-0 flex-col ${alignStart ? 'items-start' : 'items-end'}`}>
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          title={
+            running
+              ? `Next location check in ${countLabel}s. TrackSolid fetches every ${intervalSeconds}s. This check is 3 seconds after each fetch.`
+              : 'GPS polling is stopped'
+          }
+          aria-label={running ? `Next location check in ${countLabel} seconds` : 'GPS stopped'}
+          className={`flex w-full flex-col ${alignStart ? 'items-start' : 'items-end'}`}
+        >
+          <span className="text-base font-semibold tabular-nums leading-none text-[#1c2430]">
+            {remainSec == null ? countLabel : `${countLabel}s`}
+          </span>
+          <span className="relative mt-1 h-[0.45rem] w-full overflow-hidden bg-[#e4e7ec]">
+            {running ? (
+              <span className="absolute inset-y-0 right-0 bg-[#12b76a]" style={{ width: `${fill * 100}%` }} />
+            ) : (
+              <span className="absolute inset-0 bg-[#f04438]" />
+            )}
+          </span>
+        </button>
+        <p className="mt-1 text-[11px] font-semibold tabular-nums leading-none text-[#1c2430]">{clockNow}</p>
+        <p className="mt-0.5 text-[11px] font-medium tabular-nums leading-none text-[#667085]" title={gpsStamp ?? undefined}>
+          ({gpsClock ?? 'no GPS'})
         </p>
       </div>
     ) : (
@@ -233,7 +301,11 @@ export default function LocationServiceStatus({ variant, inline = false }: { var
         <p className={variant === 'phone' ? 'text-sm text-[#475467]' : ''}>{reading(status, truckId)}</p>
         <p className={variant === 'phone' ? 'text-sm text-[#475467]' : 'text-xs text-zinc-500'}>
           {status?.lastPolltime ? `Last poll ${status.lastPolltime}` : 'No poll yet'}
-          {variant === 'phone' ? ` · checks every ${Math.round(spanMs / 1000)} sec` : status ? ` · every ${status.intervalSeconds} sec` : ''}
+          {variant === 'phone'
+            ? ` · every ${intervalSeconds} sec, 3 sec after each TrackSolid fetch`
+            : status
+              ? ` · every ${status.intervalSeconds} sec`
+              : ''}
         </p>
         {variant === 'phone' && (
           <RowCard

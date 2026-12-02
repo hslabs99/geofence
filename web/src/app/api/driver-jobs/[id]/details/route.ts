@@ -40,7 +40,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     if (!truckRego) {
       return NextResponse.json({ error: 'Enter the truck registration.' }, { status: 400 });
     }
-    if (driverName.length > 80 || truckRego.length > 20 || trailerRego.length > 20) {
+    const trailer = trailerRego || 'NA';
+    if (driverName.length > 80 || truckRego.length > 20 || trailer.length > 20) {
       return NextResponse.json({ error: 'That name or registration is too long.' }, { status: 400 });
     }
 
@@ -53,6 +54,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     if (current.step_1_click?.trim()) {
       return NextResponse.json({ error: 'Job details are locked after the job has started.' }, { status: 409 });
     }
+    if (!current.truck_id?.trim()) {
+      return NextResponse.json({ error: 'This job has no truck ID, so it cannot start.' }, { status: 409 });
+    }
 
     const rows = await query<DriverJob>(
       `UPDATE tbl_driver_jobs
@@ -63,13 +67,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
            trailer_rego = $5
        WHERE id = $1 AND step_1_click IS NULL
        RETURNING ${DRIVER_JOB_COLUMNS}`,
-      [jobId, at, driverName, truckRego, trailerRego || null],
+      [jobId, at, driverName, truckRego, trailer],
     );
     const row = rows[0];
     if (!row) return NextResponse.json({ error: 'Job details are locked after the job has started.' }, { status: 409 });
 
-    await rememberTruckPlates(row.truck_id, { truckRego, trailerRego });
-    const detail = [driverName, truckRego, trailerRego].filter(Boolean).join(' · ');
+    await rememberTruckPlates(row.truck_id, { truckRego, trailerRego: trailer === 'NA' ? '' : trailer });
+    const detail = [driverName, truckRego, trailer].join(' · ');
     try {
       await recordDriverClick({
         driverJobId: jobId,

@@ -21,13 +21,14 @@ export async function ensureVworkGateUpdateSchema(): Promise<void> {
       attempts        integer NOT NULL DEFAULT 0,
       claimed_at      text
     )`);
-  await execute(`
-    CREATE UNIQUE INDEX IF NOT EXISTS uq_vwork_gate_updates_job_step
-      ON vwork_gate_updates (driver_job_id, step)`);
+  // A job can be reset and tapped again. Each tap is its own row so the earlier pass stays in the log.
+  await execute(`DROP INDEX IF EXISTS uq_vwork_gate_updates_job_step`);
   await execute(`
     CREATE INDEX IF NOT EXISTS idx_vwork_gate_updates_status_id
       ON vwork_gate_updates (status, id)`);
   await execute(`ALTER TABLE vwork_gate_updates ADD COLUMN IF NOT EXISTS vwork_account varchar`);
+  await execute(`ALTER TABLE vwork_gate_updates ADD COLUMN IF NOT EXISTS field_answers text`);
+  await execute(`ALTER TABLE vwork_gate_updates ADD COLUMN IF NOT EXISTS action varchar NOT NULL DEFAULT 'complete'`);
   await ensureTblDriverJobsSchema();
   await execute(`
     UPDATE vwork_gate_updates g

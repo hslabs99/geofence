@@ -6,6 +6,8 @@ import { GEODATA_USER_STORAGE_KEY } from '@/contexts/ViewModeContext';
 
 export type DriverIdentity = {
   driverName: string;
+  /** Surname stored on the user. Job rows often keep first and last name together. */
+  surname?: string | null;
   email: string | null;
   truckRego: string | null;
 };
@@ -14,6 +16,8 @@ type DriverNavValue = {
   /** App path, always under /driver, without a query string. */
   pathname: string;
   driverName: string | null;
+  surname: string | null;
+  email: string | null;
   truckRego: string | null;
   push: (to: string) => void;
   signOut: () => void;
@@ -46,7 +50,13 @@ export function DriverRouteNav({ children }: { children: React.ReactNode }) {
     try {
       const raw = localStorage.getItem(GEODATA_USER_STORAGE_KEY);
       const user = raw
-        ? (JSON.parse(raw) as { userType?: string; driverName?: string; email?: string; truckRego?: string })
+        ? (JSON.parse(raw) as {
+            userType?: string;
+            driverName?: string;
+            surname?: string;
+            email?: string;
+            truckRego?: string;
+          })
         : null;
       if (!user || user.userType !== 'Driver') {
         setIdentity(null);
@@ -55,6 +65,7 @@ export function DriverRouteNav({ children }: { children: React.ReactNode }) {
       const driverName = (user.driverName || user.email || 'Driver').trim();
       setIdentity({
         driverName,
+        surname: user.surname?.trim() || null,
         email: user.email ?? null,
         truckRego: user.truckRego?.trim() || null,
       });
@@ -67,6 +78,8 @@ export function DriverRouteNav({ children }: { children: React.ReactNode }) {
     () => ({
       pathname,
       driverName: identity?.driverName ?? null,
+      surname: identity?.surname ?? null,
+      email: identity?.email ?? null,
       truckRego: identity?.truckRego ?? null,
       push: (to) => router.push(`/driver${appPath(to)}`),
       signOut: () => {
@@ -97,6 +110,8 @@ export function DriverEmbedNav({
     () => ({
       pathname: `/driver${appPath(path).split('?')[0]}`,
       driverName: identity.driverName,
+      surname: identity.surname ?? null,
+      email: identity.email,
       truckRego: identity.truckRego,
       push: (to) => onPath(appPath(to)),
       signOut: onSignOut,

@@ -1,20 +1,23 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import DriverJobLog from '@/components/driver/DriverJobLog';
-import GateTrack, { type CheckpointMark, type TruckMeters } from '@/components/driver/GateTrack';
+import GateTrack, { type CheckpointMark, type GpsTruckTip, type TruckMeters } from '@/components/driver/GateTrack';
 import { locationAgeSeconds } from '@/components/driver/useLocationAge';
 import {
   DRIVER_GATES,
   completedGateCount,
   gateClock,
   gateManual,
+  jobDetailsConfirmed,
   minutesBetween,
   truckStage,
   wineryArrivalEta,
   type DriverJob,
 } from '@/lib/driver-jobs';
 import type { LiveDriverJob, LivePlace } from '@/lib/live-driver-jobs';
+import { journeyCaptureKeys, journeyFieldFilled, type JourneyCaptureKey } from '@/lib/journey-capture';
+import { driverReadWaitMs, type DriverReadSchedule } from '@/lib/driver-read-schedule';
 
 const POLL_MS = 30_000;
 
@@ -194,6 +197,33 @@ function manualLabels(job: DriverJob): string[] {
   return DRIVER_GATES.filter((gate) => gateManual(job, gate.step)).map((gate) => `step ${gate.step} ${gate.title}`);
 }
 
+/** Device, the assigned driver, and the name typed at stage 0 once that stage is saved. */
+function deviceDriverLine(job: DriverJob): string {
+  const device = textOf(job.truck_id);
+  const assigned = job.driver?.trim() ?? '';
+  const entered = job.confirmed_driver?.trim() ?? '';
+  const base = assigned ? `${device} · ${assigned}` : device;
+  if (!jobDetailsConfirmed(job) || !entered) return base;
+  if (assigned.toLowerCase() === entered.toLowerCase()) return `${device} · entered ${entered}`;
+  return `${base} · entered ${entered}`;
+}
+
+function accountLabel(account: string | null | undefined): string {
+  if (account === 'delegat') return 'Delegat';
+  if (account === 'others') return 'Others';
+  return '';
+}
+
+/** Client and VWork template. A job with no client and no template was added by hand. */
+function clientTemplateLine(job: DriverJob): string {
+  const client = job.company_name?.trim() ?? '';
+  const template = job.template?.trim() ?? '';
+  const account = accountLabel(job.vwork_account);
+  if (!client && !template) return account ? `manual job · ${account}` : 'manual job';
+  if (client && template) return `${client} (${template})`;
+  return client || template || account || '—';
+}
+
 function checkpointText(
   step: 2 | 3 | 4 | 5 | null,
   alert: 'yellow' | 'red' | null,
@@ -235,6 +265,150 @@ function formatClock(seconds: number): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   if (h > 0) return `${h}:${pad(m)}:${pad(sec)}`;
   return `${pad(m)}:${pad(sec)}`;
+}
+
+function yesNoLabel(value: string | null | undefined): string {
+  const text = value?.trim().toLowerCase();
+  if (text === 'yes') return 'Yes';
+  if (text === 'no') return 'No';
+  return 'Not entered';
+}
+
+function JourneyIcons({ job }: { job: LiveDriverJob }) {
+  const [photoUrl, setPhotoUrl] = useState<string | null>(null);
+  const keys = journeyCaptureKeys(job.vwork_account);
+  const finalLoad = yesNoLabel(job.final_load);
+  const containsMog = yesNoLabel(job.contains_mog);
+  const docket = job.field_docket_number?.trim() || 'Not entered';
+  const weight = job.weighbridge_weight?.trim() || 'Not entered';
+  const hasPhoto = job.has_weighbridge_photo === true;
+
+  useEffect(() => {
+    return () => {
+      if (photoUrl) URL.revokeObjectURL(photoUrl);
+    };
+  }, [photoUrl]);
+
+  function loadPhoto() {
+    if (!hasPhoto) return;
+    fetch(`/api/driver-jobs/${job.id}/weighbridge-photo`, { cache: 'no-store' })
+      .then(async (response) => (response.ok ? response.blob() : null))
+      .then((blob) => {
+        if (!blob) return;
+        setPhotoUrl((current) => {
+          if (current) URL.revokeObjectURL(current);
+          return URL.createObjectURL(blob);
+        });
+      })
+      .catch(() => undefined);
+  }
+
+  if (keys.length === 0) return null;
+
+  function iconFor(key: JourneyCaptureKey) {
+    const filled = journeyFieldFilled(key, job);
+    if (key === 'fieldDocket') return <HoverIcon key={key} label={`Field docket: ${docket}`} filled={filled} icon={<DocketIcon />} />;
+    if (key === 'finalLoad') return <HoverIcon key={key} label={`Final load: ${finalLoad}`} filled={filled} icon={<FlagIcon />} />;
+    if (key === 'containsMog') return <HoverIcon key={key} label={`Contains MOG: ${containsMog}`} filled={filled} icon={<MogIcon />} />;
+    if (key === 'weight') return <HoverIcon key={key} label={`Weighbridge weight: ${weight}`} filled={filled} icon={<WeightIcon />} />;
+    return (
+      <HoverIcon
+        key={key}
+        label={hasPhoto ? 'Weighbridge docket photo' : 'No weighbridge photo'}
+        filled={filled}
+        onOpen={loadPhoto}
+        icon={<CameraIcon />}
+        detail={
+          hasPhoto ? (
+            photoUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={photoUrl} alt="Weighbridge docket" className="mt-1 max-h-36 max-w-[12rem] rounded bg-white object-contain" />
+            ) : (
+              <span className="mt-1 block text-center">Loading photo…</span>
+            )
+          ) : null
+        }
+      />
+    );
+  }
+
+  return <div className="flex items-center gap-1.5 pt-1">{keys.map((key) => iconFor(key))}</div>;
+}
+
+function HoverIcon({
+  label,
+  filled,
+  onOpen,
+  icon,
+  detail,
+}: {
+  label: string;
+  filled: boolean;
+  onOpen?: () => void;
+  icon: ReactNode;
+  detail?: ReactNode;
+}) {
+  return (
+    <span className="group/tip relative inline-flex" onMouseEnter={onOpen} onFocus={onOpen}>
+      <span
+        tabIndex={0}
+        className={`inline-flex h-5 w-5 items-center justify-center rounded ${filled ? 'text-[#1f9d55]' : 'text-[#b42318]'}`}
+        aria-label={label}
+      >
+        {icon}
+      </span>
+      <span className="pointer-events-none invisible absolute left-full top-0 z-30 ml-2 w-max max-w-[13rem] rounded-md bg-zinc-900 px-2 py-1 text-[11px] font-medium leading-snug text-white shadow-lg group-hover/tip:visible group-focus-within/tip:visible">
+        {label}
+        {detail}
+      </span>
+    </span>
+  );
+}
+
+function DocketIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+      <path d="M5 2.8h5.2L13.5 6v9.2H5z" />
+      <path d="M10 2.8V6h3.4M7 9h4M7 11.5h4" />
+    </svg>
+  );
+}
+
+function FlagIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+      <path d="M4.5 3.5v11" />
+      <path d="M4.5 4h8l-1.4 2.4L12.5 9h-8" />
+    </svg>
+  );
+}
+
+function MogIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+      <circle cx="9" cy="9" r="5.5" />
+      <path d="M9 6.2v5.6M6.2 9h5.6" />
+    </svg>
+  );
+}
+
+function WeightIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+      <path d="M4 13.5h10" />
+      <path d="M9 13.5V7.2" />
+      <path d="M5.2 7.2h7.6L11.4 9.6H6.6z" />
+    </svg>
+  );
+}
+
+function CameraIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+      <path d="M3.2 6.2h2.2l1-1.6h5.2l1 1.6h2.2v7.2H3.2z" />
+      <circle cx="9" cy="9.8" r="2.1" />
+    </svg>
+  );
 }
 
 function JobRow({ job }: { job: LiveDriverJob }) {
@@ -283,6 +457,20 @@ function JobRow({ job }: { job: LiveDriverJob }) {
     : truckId
       ? `/api/current-locations/map?truck=${encodeURIComponent(truckId)}`
       : null;
+  const gpsMapHref = currentHref ?? mapHref;
+  const gpsTip: GpsTruckTip = {
+    truck: job.truck_id,
+    lat: job.place.lat,
+    lng: job.place.lng,
+    gpstimeNz: job.place.gpstimeNz,
+    fetchedAt: job.place.fetchedAt,
+    vineyardMeters: job.place.vineyardMeters,
+    wineryMeters: job.place.wineryMeters,
+    mapHref: gpsMapHref,
+    diversion: running
+      ? `${running.typeName}${running.note?.trim() ? ` · ${running.note.trim()}` : ''} · started ${running.startedAt}`
+      : null,
+  };
   const currentTitle = imei
     ? `Latest GPS fix for IMEI ${imei}. Opens in Google Maps, including before the job starts.`
     : truckId
@@ -313,24 +501,16 @@ function JobRow({ job }: { job: LiveDriverJob }) {
   }, []);
 
   return (
-    <article className="overflow-hidden rounded-lg border border-zinc-200 bg-white dark:border-zinc-700 dark:bg-zinc-900">
-      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 px-3 py-2">
+    <article className="relative overflow-hidden rounded-lg border border-zinc-200 bg-white dark:border-zinc-700 dark:bg-zinc-900">
+      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 border-b border-[#b7c0cb] bg-[#c5ced8] px-3 py-2.5 dark:border-zinc-700 dark:bg-zinc-950">
         <div className="min-w-0">
-          <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-            {textOf(job.truck_id)}
-            <span className="ml-2 font-normal text-zinc-600 dark:text-zinc-300">{textOf(job.driver)}</span>
+          <p className="text-lg font-bold leading-tight text-zinc-950 dark:text-zinc-50">
+            <span className="font-mono">{textOf(job.job_id)}</span>
+            {' · '}
+            {textOf(job.vineyard_name)} → {textOf(job.winery_name)}
           </p>
-          <div className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">
-            {job.company_name?.trim() ? (
-              <div className="font-medium text-zinc-700 dark:text-zinc-200">{job.company_name}</div>
-            ) : null}
-            {job.group_name?.trim() ? <div>{job.group_name}</div> : null}
-            <div>
-              <span className="font-mono text-zinc-800 dark:text-zinc-200">{textOf(job.job_id)}</span>
-              {' · '}
-              {textOf(job.vineyard_name)} → {textOf(job.winery_name)}
-            </div>
-          </div>
+          <p className="mt-1 text-sm font-semibold text-zinc-800 dark:text-zinc-200">{deviceDriverLine(job)}</p>
+          <p className="mt-0.5 text-sm text-zinc-700 dark:text-zinc-300">{clientTemplateLine(job)}</p>
         </div>
         <div className="text-right text-xs">
           <p className="flex items-center justify-end gap-3">
@@ -411,6 +591,7 @@ function JobRow({ job }: { job: LiveDriverJob }) {
       <div className="flex items-stretch bg-[#f3f5f7]">
         <div className="flex w-[14.5rem] shrink-0 flex-col justify-center gap-1 border-r border-[#e4e7ec] px-3 py-3">
           <p className="text-left text-xs font-semibold text-[#175cd3]">{status}</p>
+          <JourneyIcons job={job} />
           <p className="text-xs font-semibold text-zinc-800">{leg}</p>
           <p className="truncate text-[11px] text-zinc-600" title={place ?? ''}>{textOf(place)}</p>
           {travelling ? (
@@ -462,6 +643,7 @@ function JobRow({ job }: { job: LiveDriverJob }) {
           eta: liveEta,
         }}
         ghost={job.place.ghost}
+        gpsTip={gpsTip}
       />
         </div>
       </div>
@@ -506,21 +688,30 @@ export default function RealTimeJobs() {
 
   useEffect(() => {
     let cancelled = false;
-    setNextRefreshAt(Date.now() + pollMs);
+    let timer: ReturnType<typeof setTimeout> | null = null;
 
     async function load() {
       setRefreshing(true);
       try {
         const res = await fetch('/api/driver-jobs/live', { cache: 'no-store' });
-        const data = await res.json();
+        const data = (await res.json()) as DriverReadSchedule & { rows?: LiveDriverJob[]; error?: string };
+        const arrived = Date.now();
         if (!res.ok) throw new Error(data?.error ?? res.statusText);
         if (cancelled) return;
-        setRows(Array.isArray(data?.rows) ? (data.rows as LiveDriverJob[]) : []);
+        setRows(Array.isArray(data?.rows) ? data.rows : []);
         setError(null);
-        const seconds = data?.driverAppPollSeconds;
-        if (typeof seconds === 'number' && seconds >= 5) setPollMs(seconds * 1000);
+        if (typeof data.intervalSeconds === 'number' && data.intervalSeconds >= 5) setPollMs(data.intervalSeconds * 1000);
+        const wait = driverReadWaitMs(data, arrived);
+        if (data.nextReadAtMs != null && typeof data.serverNowMs === 'number') {
+          const serverNow = data.serverNowMs + (Date.now() - arrived);
+          setNextRefreshAt(Date.now() + (data.nextReadAtMs - serverNow));
+        } else {
+          setNextRefreshAt(Date.now() + wait);
+        }
+        timer = setTimeout(() => void load(), wait);
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+        if (!cancelled) timer = setTimeout(() => void load(), 10_000);
       } finally {
         if (!cancelled) {
           setRefreshing(false);
@@ -530,15 +721,11 @@ export default function RealTimeJobs() {
     }
 
     void load();
-    const timer = setInterval(() => {
-      setNextRefreshAt(Date.now() + pollMs);
-      void load();
-    }, pollMs);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      if (timer) clearTimeout(timer);
     };
-  }, [pollMs, refreshNonce]);
+  }, [refreshNonce]);
 
   const pollSeconds = Math.max(1, Math.round(pollMs / 1000));
   const secondsLeft =
@@ -571,10 +758,10 @@ export default function RealTimeJobs() {
         Steps 2 and 3 sit inside the vineyard wheel, with a clock for how long the truck has been there.
         Steps 4 and 5 sit inside the winery wheel.
         On the road to the vineyard, the truck steps along in 20% increments of the gap from its location at job start to the vineyard fence. On the road back, it uses the gap between the vineyard fence and the winery fence. Soft and hard marks match the alert on the driver button.
-        The grey GPS truck follows the fences on its own. A soft crossing and a hard crossing are both stamped on that line. After the truck leaves the vineyard, including a soft visit, it sits on the road between the vineyard and the winery. Leaving the winery fence after arriving prompts End job.
+        The grey GPS truck follows the fences on its own. Click the vineyard zone or the winery zone for the last GPS point, the soft and hard crossings, and a map link. Click either truck for that same GPS picture. The link in the box opens the fix in a new tab. The vineyard and the winery each have a soft container and a hard container on that line. The truck drives into the soft container when it is near the fence, then fully into the hard container when it is inside. A soft crossing and a hard crossing are stamped in that container. After the truck leaves the vineyard, including a soft visit, it sits on the road between the vineyard and the winery. End job is prompted after a soft or hard leave, and also when a manual arrival then drives further away from the winery.
         A recorded tap is Hard inside the fence, Soft inside the soft band, and Manual only when the truck is outside the soft fence as well.
-        The clock in the circle is the button tap. The clock under Soft or Hard is the GPS time for that fence. Hover the gate to see the soft time, the hard time, and the gap.
-        Step 1 shows the day and date the job started. Each row shows the last GPS point received for that truck. Once the job has finished, that time stops at the end of the job, so a later ping on the same truck does not move it. Current location opens the latest stored fix for that IMEI in a new Google Maps tab, including when the job has not started. The ring at the top right counts down to the next refresh. Refresh now loads the list immediately.
+        The clock in the circle is the button tap. The clock under Soft or Hard is the GPS time for that fence. Click a gate circle for the fence GPS times and the gap to the button tap. Click the same circle, zone, or truck again to close the box, or click elsewhere.
+        Step 1 shows the day and date the job started. Each row shows the last GPS point received for that truck. Once the job has finished, that time stops at the end of the job, so a later ping on the same truck does not move it. Current location opens the latest stored fix for that IMEI in a new Google Maps tab, including when the job has not started. The ring at the top right counts down to the next refresh, 3 seconds after each TrackSolid location fetch. Refresh now loads the list immediately.
         Filter by mode together with a vineyard or winery to see what is about to arrive. Live trucks are listed first, then finished jobs with the latest ending time first.
       </p>
 

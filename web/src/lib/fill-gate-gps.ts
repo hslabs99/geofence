@@ -53,6 +53,7 @@ function metersOf(value: unknown): number | null {
 export async function fillGateGpsTimes(onlyJobId?: number): Promise<void> {
   await ensureTblDriverJobsSchema();
   await fillCurrentLocationGpsTimeNz();
+  await fillManualAway(onlyJobId);
   const limit = (await loadCurrentLocationSettings()).confirmAwayMeters;
   const jobs = await query<Candidate>(
     `SELECT id,
@@ -225,4 +226,155 @@ async function loadTracks(jobs: Candidate[]): Promise<Map<number, Array<MetersFi
     tracks.set(id, list);
   }
   return tracks;
+}
+
+type ManualAwayRow = {
+  id: number;
+  imei: string;
+  truck: string;
+  step_5_click: string | null;
+  step_1_click: string | null;
+  step_1_fence: string | null;
+  step_1_away_done: boolean | null;
+  step_2_click: string | null;
+  step_2_fence: string | null;
+  step_2_away_done: boolean | null;
+  step_3_click: string | null;
+  step_3_fence: string | null;
+  step_3_away_done: boolean | null;
+  step_4_click: string | null;
+  step_4_fence: string | null;
+  step_4_away_done: boolean | null;
+  vineyard_fence: string;
+  winery_fence: string;
+};
+
+const AWAY_COLUMN = {
+  1: { gps: 'step_1_away_gps', meters: 'step_1_away_meters', done: 'step_1_away_done' },
+  2: { gps: 'step_2_away_gps', meters: 'step_2_away_meters', done: 'step_2_away_done' },
+  3: { gps: 'step_3_away_gps', meters: 'step_3_away_meters', done: 'step_3_away_done' },
+  4: { gps: 'step_4_away_gps', meters: 'step_4_away_meters', done: 'step_4_away_done' },
+} as const;
+
+/**
+ * Freeze the last GPS fix at or before a manual tap, and its metres to the target fence.
+ * A later ping on the same truck does not move this snapshot.
+ * gpstime itself is not rewritten.
+ */
+export async function fillManualAway(onlyJobId?: number): Promise<void> {
+  await ensureTblDriverJobsSchema();
+  const jobs = await query<ManualAwayRow>(
+    `SELECT id,
+            btrim(coalesce(imei, '')) AS imei,
+            btrim(coalesce(truck_id, '')) AS truck,
+            to_char(step_5_click, 'YYYY-MM-DD HH24:MI:SS') AS step_5_click,
+            to_char(step_1_click, 'YYYY-MM-DD HH24:MI:SS') AS step_1_click,
+            step_1_fence,
+            step_1_away_done,
+            to_char(step_2_click, 'YYYY-MM-DD HH24:MI:SS') AS step_2_click,
+            step_2_fence,
+            step_2_away_done,
+            to_char(step_3_click, 'YYYY-MM-DD HH24:MI:SS') AS step_3_click,
+            step_3_fence,
+            step_3_away_done,
+            to_char(step_4_click, 'YYYY-MM-DD HH24:MI:SS') AS step_4_click,
+            step_4_fence,
+            step_4_away_done,
+            btrim(coalesce(nullif(btrim(coalesce(vineyard_geo_fence, '')), ''), vineyard_name, '')) AS vineyard_fence,
+            btrim(coalesce(nullif(btrim(coalesce(winery_geo_fence, '')), ''), winery_name, '')) AS winery_fence
+     FROM tbl_driver_jobs
+     WHERE (
+       (step_1_click IS NOT NULL AND step_1_fence = 'manual' AND step_1_away_done IS NOT TRUE)
+       OR (step_2_click IS NOT NULL AND step_2_fence = 'manual' AND step_2_away_done IS NOT TRUE)
+       OR (step_3_click IS NOT NULL AND step_3_fence = 'manual' AND step_3_away_done IS NOT TRUE)
+       OR (step_4_click IS NOT NULL AND step_4_fence = 'manual' AND step_4_away_done IS NOT TRUE)
+     )
+       AND ($1::int IS NULL OR id = $1)`,
+    [onlyJobId ?? null],
+  );
+  const needs: Array<{ id: number; step: 1 | 2 | 3 | 4; imei: string; truck: string; fence: string; clickAt: string; finished: boolean }> = [];
+  for (const job of jobs) {
+    const finished = Boolean(textOf(job.step_5_click));
+    const steps = [1, 2, 3, 4] as const;
+    for (const step of steps) {
+      const click = step === 1 ? job.step_1_click : step === 2 ? job.step_2_click : step === 3 ? job.step_3_click : job.step_4_click;
+      const fenceKindValue = step === 1 ? job.step_1_fence : step === 2 ? job.step_2_fence : step === 3 ? job.step_3_fence : job.step_4_fence;
+      const done = step === 1 ? job.step_1_away_done : step === 2 ? job.step_2_away_done : step === 3 ? job.step_3_away_done : job.step_4_away_done;
+      if (!textOf(click) || fenceKindValue !== 'manual' || done === true) continue;
+      const fence = step === 2 || step === 3 ? textOf(job.vineyard_fence) : textOf(job.winery_fence);
+      needs.push({ id: Number(job.id), step, imei: textOf(job.imei), truck: textOf(job.truck), fence, clickAt: textOf(click), finished });
+    }
+  }
+  if (needs.length === 0) return;
+
+  const found = await query<{ id: number; step: number; gpstime_nz: string | null; meters: number | null }>(
+    `SELECT n.id,
+            n.step,
+            to_char(c.gpstime_nz, 'YYYY-MM-DD HH24:MI:SS') AS gpstime_nz,
+            round(MIN(ST_Distance(
+              ST_Transform(ST_Force2D(g.geom), 4326)::geography,
+              ST_SetSRID(ST_MakePoint(
+                split_part(c.coordinates, ',', 2)::float8,
+                split_part(c.coordinates, ',', 1)::float8
+              ), 4326)::geography
+            )))::int AS meters
+     FROM unnest($1::int[], $2::int[], $3::text[], $4::text[], $5::text[], $6::text[])
+       AS n(id, step, imei, truck, fence, click_at)
+     CROSS JOIN LATERAL (
+       SELECT gpstime_nz, coordinates
+       FROM tbl_current_locations c
+       WHERE c.gpstime_nz IS NOT NULL
+         AND c.coordinates ~ '^-?[0-9]+(\\.[0-9]+)?,-?[0-9]+(\\.[0-9]+)?$'
+         AND c.gpstime_nz <= n.click_at::timestamp
+         AND (
+           (n.imei <> '' AND btrim(c.imei) = n.imei)
+           OR (n.truck <> '' AND lower(btrim(c.truck_id)) = lower(btrim(n.truck)))
+         )
+       ORDER BY CASE
+                  WHEN n.imei <> '' AND btrim(c.imei) = n.imei THEN 0
+                  ELSE 1
+                END,
+                c.gpstime_nz DESC,
+                c.id DESC
+       LIMIT 1
+     ) c
+     LEFT JOIN tbl_geofences g
+       ON g.geom IS NOT NULL
+      AND n.fence <> ''
+      AND lower(btrim(g.fence_name)) = lower(btrim(n.fence))
+     GROUP BY n.id, n.step, c.gpstime_nz`,
+    [
+      needs.map((need) => need.id),
+      needs.map((need) => need.step),
+      needs.map((need) => need.imei),
+      needs.map((need) => need.truck),
+      needs.map((need) => need.fence),
+      needs.map((need) => need.clickAt),
+    ],
+  );
+  const byKey = new Map<string, { at: string | null; meters: number | null }>();
+  for (const row of found) {
+    byKey.set(`${Number(row.id)}:${Number(row.step)}`, {
+      at: row.gpstime_nz?.trim() || null,
+      meters: metersOf(row.meters),
+    });
+  }
+  for (const need of needs) {
+    const hit = byKey.get(`${need.id}:${need.step}`);
+    const cols = AWAY_COLUMN[need.step];
+    if (hit?.at) {
+      await execute(
+        `UPDATE tbl_driver_jobs
+         SET ${cols.gps} = CAST($2 AS timestamp without time zone),
+             ${cols.meters} = $3,
+             ${cols.done} = TRUE
+         WHERE id = $1`,
+        [need.id, hit.at, hit.meters],
+      );
+      continue;
+    }
+    if (need.finished || (!need.imei && !need.truck)) {
+      await execute(`UPDATE tbl_driver_jobs SET ${cols.done} = TRUE WHERE id = $1 AND ${cols.done} IS NOT TRUE`, [need.id]);
+    }
+  }
 }
