@@ -1,5 +1,6 @@
 import { execute, getClient, query } from '@/lib/db';
 import { ensureCurrentLocationsSchema, fillCurrentLocationGpsTimeNz } from '@/lib/ensure-current-locations-schema';
+import { ensureDriverUserSchema } from '@/lib/ensure-driver-user';
 import { getStepsPlusSettings } from '@/lib/gps-fence-settings';
 import {
   clearTokenCache,
@@ -849,6 +850,108 @@ export async function latestStoredCoordinates(input: { imei?: string | null; tru
   );
   const coordinates = rows[0]?.coordinates?.trim() ?? '';
   return /^-?[0-9]+(?:\.[0-9]+)?,-?[0-9]+(?:\.[0-9]+)?$/.test(coordinates) ? coordinates : null;
+}
+
+/** A login treats a GPS fix as current when it is this many seconds old or newer. */
+export const DRIVER_GPS_FRESH_SECONDS = 60;
+
+export type DriverGpsFreshness = {
+  found: boolean;
+  fresh: boolean;
+  ageSeconds: number | null;
+  gpstimeNz: string | null;
+  truckId: string | null;
+  location: string | null;
+};
+
+/**
+ * Newest stored GPS fix for the signed-in driver.
+ * Matches the driver's IMEI, truck plate, email, or first name against the location rows.
+ * Age is seconds from that GPS clock to the current New Zealand wall clock. Nothing is stored.
+ */
+export async function driverGpsFreshness(input: {
+  email?: string | null;
+  driverName?: string | null;
+  truckRego?: string | null;
+}): Promise<DriverGpsFreshness> {
+  const empty: DriverGpsFreshness = {
+    found: false,
+    fresh: false,
+    ageSeconds: null,
+    gpstimeNz: null,
+    truckId: null,
+    location: null,
+  };
+  await ensureDriverUserSchema();
+  await ensureCurrentLocationsSchema();
+  await fillCurrentLocationGpsTimeNz();
+
+  let email = input.email?.trim().toLowerCase() ?? '';
+  const name = input.driverName?.trim().toLowerCase() ?? '';
+  const truckHint = input.truckRego?.trim() ?? '';
+  const keys = [email, name].filter(Boolean);
+  let imei = '';
+  let truck = truckHint;
+  let first = name;
+  if (keys.length > 0) {
+    const users = await query<{ imei: string | null; truck_rego: string | null; firstname: string | null; email: string | null }>(
+      `SELECT NULLIF(btrim(imei), '') AS imei,
+              NULLIF(btrim(truck_rego), '') AS truck_rego,
+              NULLIF(btrim(firstname), '') AS firstname,
+              NULLIF(btrim(email), '') AS email
+       FROM tbl_users
+       WHERE LOWER(btrim(COALESCE(user_type, ''))) = 'driver'
+         AND (
+           LOWER(btrim(email)) = ANY($1::text[])
+           OR LOWER(btrim(COALESCE(firstname, ''))) = ANY($1::text[])
+         )
+       LIMIT 1`,
+      [keys],
+    );
+    const user = users[0];
+    if (user) {
+      imei = user.imei?.trim() ?? '';
+      truck = user.truck_rego?.trim() || truck;
+      first = user.firstname?.trim().toLowerCase() || first;
+      if (!email) email = user.email?.trim().toLowerCase() ?? '';
+    }
+  }
+  if (!imei && !truck && !email && !first) return empty;
+
+  const rows = await query<{
+    truck_id: string | null;
+    location: string | null;
+    gpstime_nz: string | null;
+    age_seconds: number | null;
+  }>(
+    `SELECT truck_id,
+            location,
+            to_char(gpstime_nz, 'YYYY-MM-DD HH24:MI:SS') AS gpstime_nz,
+            FLOOR(EXTRACT(EPOCH FROM (timezone('Pacific/Auckland', clock_timestamp()) - gpstime_nz)))::int AS age_seconds
+     FROM tbl_current_locations
+     WHERE gpstime_nz IS NOT NULL
+       AND (
+         ($1 <> '' AND btrim(imei) = $1)
+         OR ($2 <> '' AND lower(btrim(truck_id)) = lower($2))
+         OR ($3 <> '' AND lower(btrim(truck_id)) = lower($3))
+         OR ($4 <> '' AND lower(btrim(truck_id)) = lower($4))
+       )
+     ORDER BY gpstime_nz DESC, id DESC
+     LIMIT 1`,
+    [imei, truck, email, first],
+  );
+  const row = rows[0];
+  const stamp = row?.gpstime_nz?.trim() ?? '';
+  if (!row || !stamp || row.age_seconds == null || !Number.isFinite(Number(row.age_seconds))) return empty;
+  const ageSeconds = Number(row.age_seconds);
+  return {
+    found: true,
+    fresh: ageSeconds <= DRIVER_GPS_FRESH_SECONDS,
+    ageSeconds,
+    gpstimeNz: stamp,
+    truckId: row.truck_id?.trim() || null,
+    location: row.location?.trim() || null,
+  };
 }
 
 /** Newest row overall, and the newest row for one truck when a truck id is given. */

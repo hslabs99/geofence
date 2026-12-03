@@ -25,6 +25,9 @@ type DriverNavValue = {
 
 const DriverNavContext = createContext<DriverNavValue | null>(null);
 
+/** Set once this login has passed the GPS check, or the driver chose Proceed. Cleared on sign out. */
+export const DRIVER_GPS_GATE_KEY = 'geodata-driver-gps-gate';
+
 export function useDriverNav(): DriverNavValue {
   const value = useContext(DriverNavContext);
   if (!value) throw new Error('Driver navigation is not available');
@@ -84,6 +87,11 @@ export function DriverRouteNav({ children }: { children: React.ReactNode }) {
       push: (to) => router.push(`/driver${appPath(to)}`),
       signOut: () => {
         localStorage.removeItem(GEODATA_USER_STORAGE_KEY);
+        try {
+          sessionStorage.removeItem(DRIVER_GPS_GATE_KEY);
+        } catch {
+          /* the next login checks GPS again */
+        }
         window.location.href = '/driver';
       },
     }),
