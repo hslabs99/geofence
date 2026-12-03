@@ -2,8 +2,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execute, query } from '@/lib/db';
 import { GATE_SPEECH_CHIME_NONE, isGateSpeechChime, type GateSpeechChime } from '@/lib/gate-speech-chimes';
+import { buildAlertMp3 } from '@/lib/gate-speech-mix';
 import {
   GATE_SPEECH_ACCENT,
+  GATE_SPEECH_CHIME_COUNT_DEFAULT,
+  GATE_SPEECH_CHIME_COUNT_MAX,
+  GATE_SPEECH_CHIME_COUNT_MIN,
   GATE_SPEECH_GENDER,
   GATE_SPEECH_PROMPT,
   GATE_SPEECH_PROMPT_MAX,
@@ -18,7 +22,9 @@ import {
   GATE_SPEECH_SOUND_DEFAULT,
   defaultPlayCount,
   gateSpeechInstructions,
+  isGateSpeechKey,
   isGateSpeechSound,
+  parseChimeCount,
   parseGapSeconds,
   parsePlayCount,
   isGateSpeechAccent,
@@ -48,11 +54,18 @@ export type GateSpeechRecord = {
   spokenPrompt: string | null;
   spokenVoice: string | null;
   chime: GateSpeechChime | typeof GATE_SPEECH_CHIME_NONE;
+  /** How many times that chime sits in the one alert file, before the speech. */
+  chimeCount: number;
+  /** How many times the phone plays that file. */
   playCount: number;
   gapSeconds: number;
   sound: GateSpeechSound;
+  /** Speech has been generated. The phone plays the alert file, which may be chimes plus this speech. */
   hasAudio: boolean;
   bytes: number;
+  /** The one file the phone plays: chimes, then speech. */
+  hasAlert: boolean;
+  alertBytes: number;
   generatedAt: string | null;
 };
 
@@ -63,18 +76,26 @@ type SpeechRow = {
   spoken_prompt: string | null;
   spoken_voice: string | null;
   chime: string | null;
+  chime_count: number | null;
   play_count: number | null;
   gap_seconds: number | null;
   sound: string | null;
   has_audio: boolean;
   bytes: number | null;
+  has_alert: boolean;
+  alert_bytes: number | null;
   generated_at: string | null;
 };
 
 let ensured: Promise<void> | null = null;
 
+/** The one mp3 the phone plays: chime, repeated, then the voice. Not the voice on its own. */
 function speechFilePath(key: GateSpeechKey): string {
   return path.join(process.cwd(), 'public', 'gate-speech', `${key}.mp3`);
+}
+
+function chimeWavPath(id: string): string {
+  return path.join(process.cwd(), 'public', 'gate-speech', 'chimes', `${id}.wav`);
 }
 
 function scenarioNote(row: GateSpeechScenario): string | null {
@@ -121,6 +142,28 @@ async function fileBytes(key: GateSpeechKey): Promise<number> {
   }
 }
 
+async function readAlertFile(key: GateSpeechKey): Promise<Buffer | null> {
+  try {
+    const bytes = await fs.readFile(speechFilePath(key));
+    return bytes.length > 0 ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+async function removeAlertFile(key: GateSpeechKey): Promise<void> {
+  await fs.unlink(speechFilePath(key)).catch((err: NodeJS.ErrnoException) => {
+    if (err.code !== 'ENOENT') throw err;
+  });
+}
+
+/** Writes the merged gate sound. This is the file the phone plays. */
+async function writeAlertFile(key: GateSpeechKey, bytes: Buffer): Promise<void> {
+  const file = speechFilePath(key);
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, bytes);
+}
+
 export async function ensureGateSpeechSchema(): Promise<void> {
   if (!ensured) {
     ensured = seedGateSpeech().catch((err) => {
@@ -158,6 +201,12 @@ async function seedGateSpeech(): Promise<void> {
     `UPDATE tbl_gate_speech SET sound = $1 WHERE sound IS NULL OR btrim(sound) = ''`,
     [GATE_SPEECH_SOUND_DEFAULT],
   );
+  await execute(`ALTER TABLE tbl_gate_speech ADD COLUMN IF NOT EXISTS chime_count integer`);
+  await execute(
+    `UPDATE tbl_gate_speech SET chime_count = $1 WHERE chime_count IS NULL`,
+    [GATE_SPEECH_CHIME_COUNT_DEFAULT],
+  );
+  await execute(`ALTER TABLE tbl_gate_speech ADD COLUMN IF NOT EXISTS alert_audio bytea`);
 
   await execute(`
     CREATE TABLE IF NOT EXISTS tbl_gate_speech_prompt (
@@ -203,6 +252,7 @@ async function seedGateSpeech(): Promise<void> {
       await execute(
         `UPDATE tbl_gate_speech AS dest
          SET chime = src.chime,
+             chime_count = src.chime_count,
              sound = src.sound,
              play_count = src.play_count,
              gap_seconds = src.gap_seconds
@@ -279,6 +329,7 @@ export async function saveGateSpeechSettings(
 
 export async function listGateSpeech(): Promise<GateSpeechRecord[]> {
   await ensureGateSpeechSchema();
+  await publishStoredAlerts();
   const rows = await query<SpeechRow>(
     `SELECT scenario,
             speech_text,
@@ -286,11 +337,14 @@ export async function listGateSpeech(): Promise<GateSpeechRecord[]> {
             spoken_prompt,
             spoken_voice,
             chime,
+            chime_count,
             play_count,
             gap_seconds,
             sound,
             (audio IS NOT NULL) AS has_audio,
             COALESCE(octet_length(audio), 0)::int AS bytes,
+            (alert_audio IS NOT NULL) AS has_alert,
+            COALESCE(octet_length(alert_audio), 0)::int AS alert_bytes,
             to_char(generated_at, 'YYYY-MM-DD HH24:MI:SS') AS generated_at
      FROM tbl_gate_speech`,
   );
@@ -299,6 +353,7 @@ export async function listGateSpeech(): Promise<GateSpeechRecord[]> {
     const row = byKey.get(scenario.key);
     const onDisk = await fileBytes(scenario.key);
     const inDb = row?.has_audio === true && Number(row.bytes) > 0;
+    const alertInDb = row?.has_alert === true && Number(row.alert_bytes) > 0;
     return {
       key: scenario.key,
       alert: scenario.alert,
@@ -311,14 +366,24 @@ export async function listGateSpeech(): Promise<GateSpeechRecord[]> {
       spokenPrompt: row?.spoken_prompt?.trim() || null,
       spokenVoice: row?.spoken_voice?.trim() || null,
       chime: isGateSpeechChime(row?.chime?.trim() ?? '') ? (row?.chime?.trim() as GateSpeechChime | typeof GATE_SPEECH_CHIME_NONE) : GATE_SPEECH_CHIME_NONE,
+      chimeCount: storedChimeCount(row?.chime_count),
       playCount: storedPlayCount(row?.play_count, scenario.alert),
       gapSeconds: storedGapSeconds(row?.gap_seconds),
       sound: storedSound(row?.sound),
-      hasAudio: inDb || onDisk > 0,
-      bytes: inDb ? Number(row?.bytes ?? 0) : onDisk,
+      hasAudio: inDb,
+      bytes: Number(row?.bytes ?? 0),
+      hasAlert: alertInDb || onDisk > 0,
+      alertBytes: alertInDb ? Number(row?.alert_bytes ?? 0) : onDisk,
       generatedAt: row?.generated_at ?? null,
     };
   }));
+}
+
+function storedChimeCount(value: number | null | undefined): number {
+  if (value == null) return GATE_SPEECH_CHIME_COUNT_DEFAULT;
+  const count = Number(value);
+  if (!Number.isInteger(count)) return GATE_SPEECH_CHIME_COUNT_DEFAULT;
+  return Math.min(GATE_SPEECH_CHIME_COUNT_MAX, Math.max(GATE_SPEECH_CHIME_COUNT_MIN, count));
 }
 
 function storedPlayCount(value: number | null | undefined, alert: 'amber' | 'red'): number {
@@ -346,30 +411,44 @@ function storedChime(value: string): GateSpeechChime | typeof GATE_SPEECH_CHIME_
   return chosen;
 }
 
-/** Chime and whether a speech file exists, for one GPS alert on the driver phone. */
+/**
+ * Whether the open job screen should play this alert, and how to loop the one file.
+ * The file itself is built in the backend. The phone does not start a separate chime.
+ */
 export async function getGateSpeechPlayback(key: GateSpeechKey): Promise<{
-  chime: GateSpeechChime | typeof GATE_SPEECH_CHIME_NONE;
-  hasAudio: boolean;
+  play: boolean;
   playCount: number;
   gapSeconds: number;
-  sound: GateSpeechSound;
 }> {
   await ensureGateSpeechSchema();
-  const rows = await query<{ chime: string | null; bytes: number | null; play_count: number | null; gap_seconds: number | null; sound: string | null }>(
-    `SELECT chime, play_count, gap_seconds, sound, COALESCE(octet_length(audio), 0)::int AS bytes
+  const rows = await query<{
+    chime: string | null;
+    bytes: number | null;
+    alert_bytes: number | null;
+    play_count: number | null;
+    gap_seconds: number | null;
+    sound: string | null;
+  }>(
+    `SELECT chime, play_count, gap_seconds, sound,
+            COALESCE(octet_length(audio), 0)::int AS bytes,
+            COALESCE(octet_length(alert_audio), 0)::int AS alert_bytes
      FROM tbl_gate_speech WHERE scenario = $1`,
     [key],
   );
   const stored = rows[0]?.chime?.trim() ?? '';
   const chime = isGateSpeechChime(stored) ? stored : GATE_SPEECH_CHIME_NONE;
-  const hasAudio = Number(rows[0]?.bytes ?? 0) > 0 || (await fileBytes(key)) > 0;
+  const sound = storedSound(rows[0]?.sound);
+  const hasSpeech = Number(rows[0]?.bytes ?? 0) > 0;
+  const hasChime = chime !== GATE_SPEECH_CHIME_NONE;
+  const hasAlert = Number(rows[0]?.alert_bytes ?? 0) > 0 || (await fileBytes(key)) > 0;
+  const wantsSpeech = sound === 'speech' || sound === 'both';
+  const wantsChime = sound === 'chime' || sound === 'both';
   const alert = key.startsWith('red') ? 'red' : 'amber';
+  const play = sound !== 'off' && (hasAlert || (wantsSpeech && hasSpeech) || (wantsChime && hasChime));
   return {
-    chime,
-    hasAudio,
+    play,
     playCount: storedPlayCount(rows[0]?.play_count, alert),
     gapSeconds: storedGapSeconds(rows[0]?.gap_seconds),
-    sound: storedSound(rows[0]?.sound),
   };
 }
 
@@ -382,10 +461,8 @@ export async function saveGateSpeechSound(key: GateSpeechKey, sound: string): Pr
     [key, chosen],
   );
   if (updated === 0) throw new Error('That alert was not found.');
-  const rows = await listGateSpeech();
-  const row = rows.find((item) => item.key === key);
-  if (!row) throw new Error('That alert was not found.');
-  return row;
+  await rebuildAlertAudio(key);
+  return savedClip(key);
 }
 
 export async function saveGateSpeechRepeat(key: GateSpeechKey, playCount: number, gapSeconds: number): Promise<GateSpeechRecord> {
@@ -397,10 +474,19 @@ export async function saveGateSpeechRepeat(key: GateSpeechKey, playCount: number
     [key, times, pause],
   );
   if (updated === 0) throw new Error('That alert was not found.');
-  const rows = await listGateSpeech();
-  const row = rows.find((item) => item.key === key);
-  if (!row) throw new Error('That alert was not found.');
-  return row;
+  return savedClip(key);
+}
+
+export async function saveGateSpeechChimeCount(key: GateSpeechKey, chimeCount: number): Promise<GateSpeechRecord> {
+  await ensureGateSpeechSchema();
+  const times = parseChimeCount(chimeCount);
+  const updated = await execute(
+    `UPDATE tbl_gate_speech SET chime_count = $2 WHERE scenario = $1`,
+    [key, times],
+  );
+  if (updated === 0) throw new Error('That alert was not found.');
+  await rebuildAlertAudio(key);
+  return savedClip(key);
 }
 
 export async function saveGateSpeechChime(key: GateSpeechKey, chime: string): Promise<GateSpeechRecord> {
@@ -411,10 +497,8 @@ export async function saveGateSpeechChime(key: GateSpeechKey, chime: string): Pr
     [key, chosen],
   );
   if (updated === 0) throw new Error('That alert was not found.');
-  const rows = await listGateSpeech();
-  const row = rows.find((item) => item.key === key);
-  if (!row) throw new Error('That alert was not found.');
-  return row;
+  await rebuildAlertAudio(key);
+  return savedClip(key);
 }
 
 export async function saveGateSpeechText(key: GateSpeechKey, text: string): Promise<GateSpeechRecord> {
@@ -425,6 +509,10 @@ export async function saveGateSpeechText(key: GateSpeechKey, text: string): Prom
     [key, speech],
   );
   if (updated === 0) throw new Error('That alert was not found.');
+  return savedClip(key);
+}
+
+async function savedClip(key: GateSpeechKey): Promise<GateSpeechRecord> {
   const rows = await listGateSpeech();
   const row = rows.find((item) => item.key === key);
   if (!row) throw new Error('That alert was not found.');
@@ -457,7 +545,52 @@ async function speak(text: string, instructions: string, voice: GateSpeechVoice)
   return bytes;
 }
 
-/** Saves the words, stores the mp3 in the database, and writes public/gate-speech so a deploy can carry it. */
+/**
+ * Builds every alert that is set to play.
+ * Speech and chime-and-text call the speech model, then mix the file from that row's chime.
+ * Chime only rebuilds the chime file and does not call the speech model.
+ * Nothing is left as it is.
+ * Speech drafts and chime counts come from the page, so an unsaved count is included.
+ */
+export async function generateAllGateSpeech(
+  items: { key?: unknown; text?: unknown; chimeCount?: unknown }[],
+): Promise<{ clips: GateSpeechRecord[]; generated: number }> {
+  await ensureGateSpeechSchema();
+  const byKey = new Map(items.filter((item) => typeof item.key === 'string').map((item) => [item.key as string, item]));
+  let generated = 0;
+  for (const scenario of GATE_SPEECH_SCENARIOS) {
+    const item = byKey.get(scenario.key);
+    let clip = await savedClip(scenario.key);
+    if (item && typeof item.chimeCount === 'number' && item.chimeCount !== clip.chimeCount && clip.chime !== GATE_SPEECH_CHIME_NONE) {
+      try {
+        clip = await saveGateSpeechChimeCount(scenario.key, item.chimeCount);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        throw new Error(`${scenario.place}: ${message}`);
+      }
+    }
+    if (clip.sound === 'off') continue;
+    if (clip.sound === 'chime') {
+      await rebuildAlertAudio(scenario.key);
+      generated += 1;
+      continue;
+    }
+    const text = typeof item?.text === 'string' ? item.text : clip.speechText;
+    try {
+      await generateGateSpeech(scenario.key, text);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new Error(`${scenario.place}: ${message}`);
+    }
+    generated += 1;
+  }
+  return { clips: await listGateSpeech(), generated };
+}
+
+/**
+ * Records the voice on this machine, then merges it with the row's chime into one mp3.
+ * That mp3 is public/gate-speech/{key}.mp3. The phone plays that file and nothing else.
+ */
 export async function generateGateSpeech(key: GateSpeechKey, text: string): Promise<GateSpeechRecord> {
   await ensureGateSpeechSchema();
   const speech = cleanSpeech(text);
@@ -470,43 +603,115 @@ export async function generateGateSpeech(key: GateSpeechKey, text: string): Prom
     [key, speech, settings.instructions, settings.voice, audio],
   );
   if (updated === 0) throw new Error('That alert was not found.');
-  await fs.mkdir(path.dirname(speechFilePath(key)), { recursive: true });
-  await fs.writeFile(speechFilePath(key), audio);
-  const rows = await listGateSpeech();
-  const row = rows.find((item) => item.key === key);
-  if (!row) throw new Error('That alert was not found.');
-  return row;
+  await rebuildAlertAudio(key);
+  return savedClip(key);
 }
 
 export async function clearGateSpeechAudio(key: GateSpeechKey): Promise<GateSpeechRecord> {
   await ensureGateSpeechSchema();
   const updated = await execute(
     `UPDATE tbl_gate_speech
-     SET audio = NULL, spoken_text = NULL, spoken_prompt = NULL, spoken_voice = NULL, generated_at = NULL
+     SET audio = NULL, alert_audio = NULL, spoken_text = NULL, spoken_prompt = NULL, spoken_voice = NULL, generated_at = NULL
      WHERE scenario = $1`,
     [key],
   );
   if (updated === 0) throw new Error('That alert was not found.');
-  await fs.unlink(speechFilePath(key)).catch((err: NodeJS.ErrnoException) => {
-    if (err.code !== 'ENOENT') throw err;
-  });
-  const rows = await listGateSpeech();
-  const row = rows.find((item) => item.key === key);
-  if (!row) throw new Error('That alert was not found.');
-  return row;
+  await rebuildAlertAudio(key);
+  return savedClip(key);
 }
 
-export async function readGateSpeechAudio(key: GateSpeechKey): Promise<Buffer | null> {
-  await ensureGateSpeechSchema();
-  const rows = await query<{ audio: unknown }>(
-    `SELECT audio FROM tbl_gate_speech WHERE scenario = $1`,
+/**
+ * The one mp3 for this alert. Built on this machine from the saved chime and the voice recording.
+ * The public mp3 is that merged file. It is not a second sound the phone plays after a chime.
+ * A chime with no speech yet is still a file, so the phone can play the chimes.
+ * Speech with no chime is the speech file itself, not a second encode.
+ */
+async function rebuildAlertAudio(key: GateSpeechKey): Promise<Buffer | null> {
+  await execute(`UPDATE tbl_gate_speech SET alert_audio = NULL WHERE scenario = $1`, [key]);
+  await removeAlertFile(key);
+  return ensureAlertAudio(key);
+}
+
+async function ensureAlertAudio(key: GateSpeechKey): Promise<Buffer | null> {
+  const rows = await query<{
+    chime: string | null;
+    chime_count: number | null;
+    sound: string | null;
+    audio: unknown;
+    alert_audio: unknown;
+  }>(
+    `SELECT chime, chime_count, sound, audio, alert_audio FROM tbl_gate_speech WHERE scenario = $1`,
     [key],
   );
-  const stored = asAudio(rows[0]?.audio);
-  if (stored) return stored;
-  try {
-    return await fs.readFile(speechFilePath(key));
-  } catch {
+  const row = rows[0];
+  if (!row) return null;
+  const sound = storedSound(row.sound);
+  if (sound === 'off') {
+    await removeAlertFile(key);
     return null;
   }
+  const ready = asAudio(row.alert_audio);
+  if (ready) {
+    if ((await fileBytes(key)) !== ready.length) await writeAlertFile(key, ready);
+    return ready;
+  }
+  const chimeId = isGateSpeechChime(row.chime?.trim() ?? '') ? row.chime?.trim() ?? GATE_SPEECH_CHIME_NONE : GATE_SPEECH_CHIME_NONE;
+  const wantsChime = (sound === 'chime' || sound === 'both') && chimeId !== GATE_SPEECH_CHIME_NONE;
+  const wantsSpeech = sound === 'speech' || sound === 'both';
+  const speech = wantsSpeech ? asAudio(row.audio) : null;
+  const filed = await readAlertFile(key);
+  if (filed && !speech) {
+    await execute(`UPDATE tbl_gate_speech SET alert_audio = $2 WHERE scenario = $1`, [key, filed]);
+    return filed;
+  }
+  if (!wantsChime && speech) {
+    await execute(`UPDATE tbl_gate_speech SET alert_audio = $2 WHERE scenario = $1`, [key, speech]);
+    await writeAlertFile(key, speech);
+    return speech;
+  }
+  if (!wantsChime && !speech) return null;
+  let chimeWav: Buffer | null = null;
+  if (wantsChime) {
+    try {
+      chimeWav = await fs.readFile(chimeWavPath(chimeId));
+    } catch {
+      throw new Error('That chime file is missing on the server.');
+    }
+  }
+  const mixed = await buildAlertMp3({
+    chimeWav,
+    chimeCount: wantsChime ? storedChimeCount(row.chime_count) : 0,
+    speech,
+  });
+  if (!mixed) return null;
+  await execute(`UPDATE tbl_gate_speech SET alert_audio = $2 WHERE scenario = $1`, [key, mixed]);
+  await writeAlertFile(key, mixed);
+  return mixed;
+}
+
+/** Copies a merged clip that is already stored onto disk when the file there is still only the voice. */
+async function publishStoredAlerts(): Promise<void> {
+  const rows = await query<{ scenario: string; alert_audio: unknown }>(
+    `SELECT scenario, alert_audio FROM tbl_gate_speech WHERE alert_audio IS NOT NULL`,
+  );
+  for (const row of rows) {
+    if (!isGateSpeechKey(row.scenario)) continue;
+    const audio = asAudio(row.alert_audio);
+    if (audio && (await fileBytes(row.scenario)) !== audio.length) await writeAlertFile(row.scenario, audio);
+  }
+}
+
+/** One chime as an mp3, for the admin Test button. The phone never plays the wav. */
+export async function chimePreviewMp3(id: string): Promise<Buffer> {
+  if (!isGateSpeechChime(id) || id === GATE_SPEECH_CHIME_NONE) throw new Error('Choose a chime.');
+  const wav = await fs.readFile(chimeWavPath(id));
+  const mp3 = await buildAlertMp3({ chimeWav: wav, chimeCount: 1, speech: null });
+  if (!mp3) throw new Error('That chime could not be turned into a sound file.');
+  return mp3;
+}
+
+/** The alert file the phone loops. Built on demand when a setting changed and the file is not stored yet. */
+export async function readGateSpeechAudio(key: GateSpeechKey): Promise<Buffer | null> {
+  await ensureGateSpeechSchema();
+  return ensureAlertAudio(key);
 }

@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import LocationServiceStatus from '@/components/LocationServiceStatus';
 import { DriverLink, useDriverNav } from '@/components/driver/driver-nav';
-import { DRIVER_GATES, completedGateCount, jobDetailsConfirmed, truckStage, type DriverJob } from '@/lib/driver-jobs';
+import { DRIVER_GATES, completedGateCount, driverOpenKey, jobDetailsConfirmed, truckStage, type DriverJob } from '@/lib/driver-jobs';
 
 const SHOW_ALL_JOBS_KEY = 'geodata-driver-show-all-jobs';
 const SHOW_ALL_USERS_KEY = 'geodata-driver-show-all-user-jobs';
@@ -181,6 +181,7 @@ export default function DriverHomePage() {
   const [showAllJobs, setShowAllJobs] = useState(false);
   const [showAllUserJobs, setShowAllUserJobs] = useState(false);
   const [jobPollMs, setJobPollMs] = useState(600_000);
+  const [blocked, setBlocked] = useState<string | null>(null);
 
   useLayoutEffect(() => {
     try {
@@ -262,7 +263,8 @@ export default function DriverHomePage() {
   const first = nav.driverName?.trim() || '';
   const driverLabel =
     first && last && !first.toLowerCase().includes(last.toLowerCase()) ? `${first} ${last}` : first || last || null;
-  const currentJobId = visibleJobs.find((job) => jobKind(job) === 'active')?.id ?? null;
+  const openKey = driverOpenKey(nav);
+  const openJob = jobs.find((job) => isLiveJob(job) && (job.opened_by ?? '').trim().toLowerCase() === openKey && openKey !== '') ?? null;
 
   return (
     <div className="flex min-h-full flex-1 flex-col bg-canvas font-sans text-ink">
@@ -322,6 +324,7 @@ export default function DriverHomePage() {
 
       <div className="flex flex-col gap-3 p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
         {error ? <p className="rounded-2xl bg-brand-soft px-4 py-3 text-sm text-brand-ink">{error}</p> : null}
+        {blocked ? <p className="rounded-2xl bg-ok-soft px-4 py-3 text-sm text-ok">{blocked}</p> : null}
 
         {loading ? (
           <p className="text-sm text-muted">Loading jobs…</p>
@@ -339,25 +342,28 @@ export default function DriverHomePage() {
           <ul className="flex flex-col gap-3">
             {visibleJobs.map((job) => {
               const kind = jobKind(job);
+              const open = openJob?.id === job.id;
+              const finished = kind === 'finished';
+              const blockedByOpen = openJob != null && !open && !finished;
               const vineyard = job.vineyard_name?.trim() || '';
               const winery = job.winery_name?.trim() || '';
               const when = plannedWhen(job.planned_start_time);
               const truck = job.truck_id?.trim() || '';
               const footer = [when, truck].filter(Boolean).join(' · ') || 'No planned start';
-              const pill =
-                kind === 'finished'
-                  ? 'bg-ok-soft text-ok'
+              const pill = finished
+                ? 'bg-canvas text-muted'
+                : open
+                  ? 'bg-ok text-white'
                   : kind === 'active'
                     ? 'bg-brand-soft text-brand-ink'
                     : 'bg-canvas text-muted';
-              return (
-                <li key={job.id}>
-                  <DriverLink
-                    to={`/job/${job.id}`}
-                    className={`group flex flex-col gap-3 rounded-2xl bg-white p-4 ${
-                      job.id === currentJobId ? 'border-2 border-brand' : 'border border-line'
-                    }`}
-                  >
+              const card = open
+                ? 'border-2 border-ok bg-ok-soft'
+                : finished
+                  ? 'border border-line bg-[#f3f3f3] opacity-60'
+                  : 'border border-line bg-white';
+              const body = (
+                <>
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         {job.company_name?.trim() ? (
@@ -381,7 +387,23 @@ export default function DriverHomePage() {
                         #{job.job_id}
                       </span>
                     </div>
-                  </DriverLink>
+                </>
+              );
+              return (
+                <li key={job.id}>
+                  {blockedByOpen ? (
+                    <button
+                      type="button"
+                      onClick={() => setBlocked(`Close job ${openJob.job_id} before opening another.`)}
+                      className={`group flex w-full flex-col gap-3 rounded-2xl p-4 text-left ${card}`}
+                    >
+                      {body}
+                    </button>
+                  ) : (
+                    <DriverLink to={`/job/${job.id}`} className={`group flex flex-col gap-3 rounded-2xl p-4 ${card}`}>
+                      {body}
+                    </DriverLink>
+                  )}
                 </li>
               );
             })}

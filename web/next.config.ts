@@ -7,7 +7,7 @@ const webRoot = path.dirname(fileURLToPath(import.meta.url));
 
 const nextConfig: NextConfig = {
   output: "standalone",
-  serverExternalPackages: ["pg"],
+  serverExternalPackages: ["pg", "mpg123-decoder", "@breezystack/lamejs"],
   turbopack: {
     root: webRoot,
   },

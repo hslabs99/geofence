@@ -1,7 +1,6 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import GateSpeechPanel from '@/components/admin/GateSpeechPanel';
 import { VworkApiPanel } from '@/components/admin/VworkApiPanel';
 import { VworkFeedPanel } from '@/components/admin/VworkFeedPanel';
 import { VworkGateUpdatesPanel } from '@/components/admin/VworkGateUpdatesPanel';
@@ -242,9 +241,9 @@ function pollDayLine(rawLocationSeconds: string, rawDeviceMinutes: string, devic
   return { text: rule, overLimit: cost.overLimit };
 }
 
-type ServiceTab = 'services' | 'rows' | 'summary' | 'log' | 'vwork-api' | 'gate-updates' | 'vwork' | 'gate-speech';
+type ServiceTab = 'services' | 'rows' | 'summary' | 'log' | 'vwork-api' | 'gate-updates' | 'vwork';
 
-const SERVICE_GROUPS: { id: 'services' | 'tracksolid' | 'vwork' | 'gate-speech'; label: string; tabs: readonly [ServiceTab, string][] }[] = [
+const SERVICE_GROUPS: { id: 'services' | 'tracksolid' | 'vwork'; label: string; tabs: readonly [ServiceTab, string][] }[] = [
   {
     id: 'services',
     label: 'Services',
@@ -268,15 +267,10 @@ const SERVICE_GROUPS: { id: 'services' | 'tracksolid' | 'vwork' | 'gate-speech';
       ['vwork', 'VWork feed'],
     ],
   },
-  {
-    id: 'gate-speech',
-    label: 'Gate Speech',
-    tabs: [],
-  },
 ];
 
 function groupTab(group: (typeof SERVICE_GROUPS)[number]): ServiceTab {
-  return group.tabs[0]?.[0] ?? (group.id === 'gate-speech' ? 'gate-speech' : 'services');
+  return group.tabs[0]?.[0] ?? 'services';
 }
 
 export default function CurrentLocationsAdminPage() {
@@ -1113,8 +1107,6 @@ export default function CurrentLocationsAdminPage() {
       {tab === 'gate-updates' && <VworkGateUpdatesPanel view="queue" />}
 
       {tab === 'vwork' && <VworkFeedPanel />}
-
-      {tab === 'gate-speech' && <GateSpeechPanel />}
 
       {confirmEmpty && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="empty-locations-title">

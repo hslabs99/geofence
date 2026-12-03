@@ -302,8 +302,16 @@ export function GatePointCard({
   const stamp = job[gate.key]?.trim() || '';
   const facts = gateFenceFacts(job, step);
   const activity = facts?.kind ?? (complete ? gateActivity(job, step) : null);
-  const gpsLead =
-    facts?.kind === 'hard' ? facts.hard : facts?.kind === 'soft' ? facts.soft : facts?.kind === 'manual' ? facts.awayGps : null;
+  const hardLeave = step === 5 ? (facts?.hard || job.step_5_hard_gps?.trim() || null) : null;
+  const gpsLead = hardLeave
+    ? hardLeave
+    : facts?.kind === 'hard'
+      ? facts.hard
+      : facts?.kind === 'soft'
+        ? facts.soft
+        : facts?.kind === 'manual'
+          ? facts.awayGps
+          : null;
   const gpsClock = gpsLead ? gateClock(gpsLead) : null;
   const badge = activity
     ? KIND_BADGE[activity]
@@ -342,7 +350,7 @@ export function GatePointCard({
                 <p className="text-[28px] font-semibold leading-none tabular-nums tracking-tight text-[#1c2430]">{gpsClock}</p>
                 <p className="mt-1 font-mono text-[12.5px] text-[#344054]">{gpsLead}</p>
                 <p className="mt-1 text-[12px] text-[#667085]">
-                  {facts?.kind === 'manual' ? 'Last GPS before this tap' : `GPS ${verb.toLowerCase()} the ${facts?.kind} fence`}
+                  {hardLeave ? 'GPS left the hard fence' : facts?.kind === 'manual' ? 'Last GPS before this tap' : `GPS ${verb.toLowerCase()} the ${facts?.kind} fence`}
                 </p>
               </>
             ) : (
@@ -353,6 +361,13 @@ export function GatePointCard({
           </div>
           <Section title="Fence GPS">
             <FactList>
+              {step === 5 ? (
+                <Fact
+                  label="Left hard fence"
+                  value={hardLeave || 'Not yet. It appears once the truck leaves the winery.'}
+                  mono={Boolean(hardLeave)}
+                />
+              ) : null}
               {facts && facts.kind !== 'manual' ? (
                 <>
                   <Fact label="Soft" value={facts.soft || 'No soft crossing'} mono={Boolean(facts.soft)} />

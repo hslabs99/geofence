@@ -17,6 +17,7 @@ import {
   type StartChoiceId,
 } from '@/lib/gate-proximity';
 import { staffActorFromBody } from '@/lib/job-actor';
+import { positionTimeForStorage } from '@/lib/verbatim-time';
 import { endJobAnswerSummary, journeyAnswersForVwork, type EndJobAnswer } from '@/lib/vwork-end-job-fields';
 import { enqueueDriverGateUpdate } from '@/lib/vwork-gate-queue';
 import { requiredFieldsForDriverJob } from '@/lib/vwork-job-steps';
@@ -24,6 +25,7 @@ import {
   DRIVER_GATES,
   DRIVER_JOB_COLUMNS,
   completedGateCount,
+  endJobFenceKind,
   gateFenceKind,
   isPhoneLocalStamp,
   type DriverJob,
@@ -264,37 +266,51 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     }
 
     const column = STEP_COLUMN[step as keyof typeof STEP_COLUMN];
-    const manualColumn = step === 2 ? 'step_2_manual' : step === 3 ? 'step_3_manual' : step === 4 ? 'step_4_manual' : null;
-    const fenceColumn = step === 2 ? 'step_2_fence' : step === 3 ? 'step_3_fence' : step === 4 ? 'step_4_fence' : null;
-    const stageAt = pickedRewind?.id === 'fence' && pickedRewind.at ? pickedRewind.at : at;
-    const useFenceTime = stageAt !== at;
-    const fenceKind = useFenceTime
+    const manualColumn = step === 2 ? 'step_2_manual' : step === 3 ? 'step_3_manual' : step === 4 ? 'step_4_manual' : step === 5 ? 'step_5_manual' : null;
+    const fenceColumn = step === 2 ? 'step_2_fence' : step === 3 ? 'step_3_fence' : step === 4 ? 'step_4_fence' : step === 5 ? 'step_5_fence' : null;
+    // A vineyard exit or a winery exit wound back to the hard fence is hard, including when the truck has also crossed the soft band.
+    const choseFence = pickedRewind?.id === 'fence' && Boolean(pickedRewind.at);
+    const stageAt = choseFence && pickedRewind?.at ? pickedRewind.at : at;
+    const fenceKind = choseFence
       ? 'hard'
-      : reading && reading.step !== 5
-        ? gateFenceKind({
-            step: reading.step,
-            meters: reading.meters,
-            beenInside: reading.beenInside,
-            limitMeters: reading.limitMeters,
-          })
-        : null;
+      : reading?.step === 5
+        ? endJobFenceKind(reading.meters, reading.limitMeters)
+        : reading
+          ? gateFenceKind({
+              step: reading.step,
+              meters: reading.meters,
+              beenInside: reading.beenInside,
+              limitMeters: reading.limitMeters,
+            })
+          : step === 5
+            ? 'manual'
+            : null;
+    const hardLeave = choseFence && step === 5 ? positionTimeForStorage(stageAt) : '';
     const rows = await query<DriverJob>(
       manualColumn && fenceColumn
         ? `UPDATE tbl_driver_jobs
            SET ${column} = CAST($2 AS timestamp without time zone),
                ${manualColumn} = $3,
                ${fenceColumn} = $4
+               ${step === 5 ? `,
+               step_5_hard_gps = CAST(NULLIF($5, '') AS timestamp without time zone),
+               step_5_hard_done = $6,
+               opened_by = NULL` : ''}
            WHERE id = $1 AND ${column} IS NULL
            RETURNING ${DRIVER_JOB_COLUMNS}`
         : `UPDATE tbl_driver_jobs
            SET ${column} = CAST($2 AS timestamp without time zone)
            WHERE id = $1 AND ${column} IS NULL
            RETURNING ${DRIVER_JOB_COLUMNS}`,
-      manualColumn ? [jobId, stageAt, fenceKind === 'manual', fenceKind] : [jobId, stageAt],
+      step === 5
+        ? [jobId, stageAt, fenceKind === 'manual', fenceKind, hardLeave, choseFence]
+        : manualColumn
+          ? [jobId, stageAt, fenceKind === 'manual', fenceKind]
+          : [jobId, stageAt],
     );
     let row = rows[0];
     if (!row) return NextResponse.json({ error: 'That gate is not the next step' }, { status: 409 });
-    if ((useFenceTime || fenceKind === 'manual') && step >= 2 && step <= 4) {
+    if (step === 5 || ((choseFence || fenceKind === 'manual') && step >= 2 && step <= 4)) {
       await fillGateGpsTimes(jobId);
       const fresh = await query<DriverJob>(`SELECT ${DRIVER_JOB_COLUMNS} FROM tbl_driver_jobs WHERE id = $1`, [jobId]);
       if (fresh[0]) row = fresh[0];

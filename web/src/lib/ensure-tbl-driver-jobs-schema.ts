@@ -74,6 +74,11 @@ export async function ensureTblDriverJobsSchema(): Promise<void> {
   await execute(`ALTER TABLE tbl_driver_jobs ADD COLUMN IF NOT EXISTS step_2_fence text`);
   await execute(`ALTER TABLE tbl_driver_jobs ADD COLUMN IF NOT EXISTS step_3_fence text`);
   await execute(`ALTER TABLE tbl_driver_jobs ADD COLUMN IF NOT EXISTS step_4_fence text`);
+  await execute(`ALTER TABLE tbl_driver_jobs ADD COLUMN IF NOT EXISTS step_5_manual boolean`);
+  await execute(`ALTER TABLE tbl_driver_jobs ADD COLUMN IF NOT EXISTS step_5_fence text`);
+  await execute(`ALTER TABLE tbl_driver_jobs ADD COLUMN IF NOT EXISTS step_5_hard_gps timestamp without time zone`);
+  await execute(`ALTER TABLE tbl_driver_jobs ADD COLUMN IF NOT EXISTS step_5_hard_done boolean`);
+  await execute(`ALTER TABLE tbl_driver_jobs ADD COLUMN IF NOT EXISTS opened_by text`);
   await execute(`ALTER TABLE tbl_driver_jobs ADD COLUMN IF NOT EXISTS step_2_soft_gps timestamp without time zone`);
   await execute(`ALTER TABLE tbl_driver_jobs ADD COLUMN IF NOT EXISTS step_2_hard_gps timestamp without time zone`);
   await execute(`ALTER TABLE tbl_driver_jobs ADD COLUMN IF NOT EXISTS step_3_soft_gps timestamp without time zone`);

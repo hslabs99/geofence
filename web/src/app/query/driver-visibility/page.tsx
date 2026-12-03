@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import DriverDiversionSetup from '@/components/admin/DriverDiversionSetup';
+import GateSpeechPanel from '@/components/admin/GateSpeechPanel';
 import StaffOnlyGate from '@/components/StaffOnlyGate';
 import DriverAppPreview from '@/components/driver/DriverAppPreview';
 import { DriverLookup } from '@/components/driver/DriverLookup';
@@ -371,7 +372,7 @@ function DriverVisibilityPageContent() {
       <div className="mb-4">
         <h1 className="text-2xl font-semibold text-zinc-900 dark:text-zinc-100">Driver Visibility</h1>
         <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-          Job Queue lists and edits jobs. Job Queue Issues is where a VWork winery, vineyard, or driver name still needs one match. Drivers lists the driver users and the TrackSolid IMEI for each driver ID. Real Time Jobs shows every job on the same step track the driver sees, and keeps a finished job on the list for the debrief. Driver app logins opens the same phone app used at /driver, as the driver you select. Driver app settings holds the diversion reasons.
+          Job Queue lists and edits jobs. Job Queue Issues is where a VWork winery, vineyard, or driver name still needs one match. Drivers lists the driver users and the TrackSolid IMEI for each driver ID. Real Time Jobs shows every job on the same step track the driver sees, and keeps a finished job on the list for the debrief. Driver app logins opens the same phone app used at /driver, as the driver you select. Driver app settings holds the diversion reasons and the gate speech and chimes.
         </p>
       </div>
 
@@ -422,6 +423,7 @@ function DriverVisibilityPageContent() {
         <section>
           <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Driver app settings</h2>
           <DriverDiversionSetup />
+          <GateSpeechPanel />
         </section>
       )}
 

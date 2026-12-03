@@ -51,10 +51,18 @@ export type DriverJob = {
   step_2_manual: boolean | null;
   step_3_manual: boolean | null;
   step_4_manual: boolean | null;
+  step_5_manual: boolean | null;
   /** Fence the truck was in when the driver tapped: hard, soft, or manual. */
   step_2_fence: GateFenceKind | null;
   step_3_fence: GateFenceKind | null;
   step_4_fence: GateFenceKind | null;
+  /**
+   * End job. Hard when the tap is wound back to the hard fence, or the truck is inside it.
+   * Soft in the band. Manual outside the band.
+   */
+  step_5_fence: GateFenceKind | null;
+  /** Last GPS clock still inside the winery polygon. Verbatim. Empty until that leave has happened. */
+  step_5_hard_gps: string | null;
   /** GPS clock for the soft-band crossing nearest this tap. Verbatim, same digits as gpstime_nz. */
   step_2_soft_gps: string | null;
   step_2_hard_gps: string | null;
@@ -84,6 +92,8 @@ export type DriverJob = {
   weighbridge_weight: string | null;
   /** True when a weighbridge docket photo is stored. The photo bytes are not in this row. */
   has_weighbridge_photo: boolean | null;
+  /** Driver who has this job open. Empty once they close it or end it. */
+  opened_by: string | null;
 };
 
 export const DRIVER_JOB_COLUMNS = `
@@ -117,15 +127,18 @@ export const DRIVER_JOB_COLUMNS = `
   step_2_manual,
   step_3_manual,
   step_4_manual,
+  step_5_manual,
   step_2_fence,
   step_3_fence,
   step_4_fence,
+  step_5_fence,
   to_char(step_2_soft_gps, 'YYYY-MM-DD HH24:MI:SS') AS step_2_soft_gps,
   to_char(step_2_hard_gps, 'YYYY-MM-DD HH24:MI:SS') AS step_2_hard_gps,
   to_char(step_3_soft_gps, 'YYYY-MM-DD HH24:MI:SS') AS step_3_soft_gps,
   to_char(step_3_hard_gps, 'YYYY-MM-DD HH24:MI:SS') AS step_3_hard_gps,
   to_char(step_4_soft_gps, 'YYYY-MM-DD HH24:MI:SS') AS step_4_soft_gps,
   to_char(step_4_hard_gps, 'YYYY-MM-DD HH24:MI:SS') AS step_4_hard_gps,
+  to_char(step_5_hard_gps, 'YYYY-MM-DD HH24:MI:SS') AS step_5_hard_gps,
   to_char(step_2_away_gps, 'YYYY-MM-DD HH24:MI:SS') AS step_2_away_gps,
   step_2_away_meters,
   to_char(step_3_away_gps, 'YYYY-MM-DD HH24:MI:SS') AS step_3_away_gps,
@@ -137,8 +150,24 @@ export const DRIVER_JOB_COLUMNS = `
   final_load,
   contains_mog,
   weighbridge_weight,
-  (weighbridge_photo IS NOT NULL) AS has_weighbridge_photo
+  (weighbridge_photo IS NOT NULL) AS has_weighbridge_photo,
+  opened_by
 `;
+
+/** The driver key stored in opened_by. Email when the sign-in has one. */
+export function driverOpenKey(input: {
+  email?: string | null;
+  driverName?: string | null;
+  surname?: string | null;
+}): string {
+  const email = input.email?.trim().toLowerCase() ?? '';
+  if (email) return email;
+  return [input.driverName, input.surname]
+    .map((part) => part?.trim() ?? '')
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+}
 
 /** Where the truck was when the driver tapped a fence gate. */
 export type GateFenceKind = 'hard' | 'soft' | 'manual';
@@ -160,6 +189,13 @@ export function gateFenceKind(input: {
   return 'manual';
 }
 
+/** Where End job was tapped. A fence wind-back does not use this; that exit is hard. */
+export function endJobFenceKind(meters: number | null, limitMeters: number): GateFenceKind {
+  if (meters === 0) return 'hard';
+  if (meters != null && meters <= limitMeters) return 'soft';
+  return 'manual';
+}
+
 function storedFence(value: string | null | undefined): GateFenceKind | null {
   if (value === 'hard' || value === 'soft' || value === 'manual') return value;
   return null;
@@ -167,13 +203,14 @@ function storedFence(value: string | null | undefined): GateFenceKind | null {
 
 /** Stored fence for a completed gate. Null on steps that are not a fence tap. */
 export function gateFence(
-  job: Pick<DriverJob, 'step_1_fence' | 'step_2_fence' | 'step_3_fence' | 'step_4_fence'>,
+  job: Pick<DriverJob, 'step_1_fence' | 'step_2_fence' | 'step_3_fence' | 'step_4_fence' | 'step_5_fence'>,
   step: number,
 ): GateFenceKind | null {
   if (step === 1) return storedFence(job.step_1_fence);
   if (step === 2) return storedFence(job.step_2_fence);
   if (step === 3) return storedFence(job.step_3_fence);
   if (step === 4) return storedFence(job.step_4_fence);
+  if (step === 5) return storedFence(job.step_5_fence);
   return null;
 }
 
@@ -189,9 +226,11 @@ export function gateActivity(
     | 'step_2_manual'
     | 'step_3_manual'
     | 'step_4_manual'
+    | 'step_5_manual'
     | 'step_2_fence'
     | 'step_3_fence'
     | 'step_4_fence'
+    | 'step_5_fence'
   >,
   step: number,
 ): GateFenceKind | null {
@@ -205,7 +244,19 @@ export function gateActivity(
   if (step === 2 && job.step_2_manual === true) return 'manual';
   if (step === 3 && job.step_3_manual === true) return 'manual';
   if (step === 4 && job.step_4_manual === true) return 'manual';
+  if (step === 5 && job.step_5_manual === true) return 'manual';
   return null;
+}
+
+/**
+ * Hard-fence leave that is a different clock from the End job tap.
+ * Empty when the tap itself was wound back onto that leave, or the leave has not happened yet.
+ */
+export function endJobLeaveClock(job: { step_5_click?: string | null; step_5_hard_gps?: string | null }): string | null {
+  const leave = job.step_5_hard_gps?.trim() || '';
+  const click = job.step_5_click?.trim() || '';
+  if (!leave || leave === click) return null;
+  return leave;
 }
 
 /** Step 0 is saved. Step 1 stays locked until this is true. */
@@ -285,6 +336,10 @@ type FenceGpsJob = Pick<
   | 'step_3_hard_gps'
   | 'step_4_soft_gps'
   | 'step_4_hard_gps'
+  | 'step_5_click'
+  | 'step_5_manual'
+  | 'step_5_fence'
+  | 'step_5_hard_gps'
   | 'step_1_away_gps'
   | 'step_1_away_meters'
   | 'step_2_away_gps'
@@ -309,7 +364,9 @@ function gpsStamp(job: FenceGpsJob, step: number, edge: 'soft' | 'hard'): string
           ? edge === 'soft'
             ? job.step_4_soft_gps
             : job.step_4_hard_gps
-          : null;
+          : step === 5 && edge === 'hard'
+            ? job.step_5_hard_gps
+            : null;
   const stamp = value?.trim() ?? '';
   return stamp || null;
 }
@@ -417,6 +474,27 @@ export function gateFenceFacts(job: FenceGpsJob, step: number): GateFenceFacts |
         : 'Started away from the winery. The trip to the vineyard is measured from this location.',
     };
   }
+  if (step === 5 && kind) {
+    const click = job.step_5_click?.trim() || '';
+    const hard = job.step_5_hard_gps?.trim() || null;
+    const later = Boolean(hard && click && hard > click);
+    return {
+      kind,
+      button: click || '--:--',
+      soft: null,
+      hard,
+      verb: 'Left',
+      fenceGap: null,
+      buttonGap: hard && click ? capitalSentence(gapSentence('the button', click, 'the hard fence', hard)) : null,
+      awayGps: null,
+      awayLabel: null,
+      note: hard
+        ? later
+          ? `Left the hard fence at ${hard}, after the job was ended.`
+          : null
+        : 'The hard-fence leave is stored when the truck is outside the winery. It can be after End job.',
+    };
+  }
   if (kind == null || (step !== 2 && step !== 3 && step !== 4)) return null;
   const clickKey = step === 2 ? 'step_2_click' : step === 3 ? 'step_3_click' : 'step_4_click';
   const click = job[clickKey]?.trim() || '';
@@ -483,9 +561,11 @@ export function gateManual(
     | 'step_2_manual'
     | 'step_3_manual'
     | 'step_4_manual'
+    | 'step_5_manual'
     | 'step_2_fence'
     | 'step_3_fence'
     | 'step_4_fence'
+    | 'step_5_fence'
   >,
   step: number,
 ): boolean {

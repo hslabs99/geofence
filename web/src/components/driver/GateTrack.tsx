@@ -4,7 +4,7 @@ import { type CSSProperties, type ReactNode } from 'react';
 import { GatePointCard, GpsInfoCard, useClickCard, type GpsTruckTip } from '@/components/driver/FleetHover';
 import { useLocationAge } from '@/components/driver/useLocationAge';
 import type { GpsGhost, GpsPlaceBand } from '@/lib/gate-proximity';
-import { DRIVER_GATES, completedGateCount, gateActivity, gateClock, gateFenceHover, gateShownGps, gateStartDate, minutesBetween, secondsBetween, truckStage, wineryArrivalEta, type DriverJob, type GateFenceKind, type TruckLoad } from '@/lib/driver-jobs';
+import { DRIVER_GATES, completedGateCount, endJobLeaveClock, gateActivity, gateClock, gateFenceHover, gateShownGps, gateStartDate, minutesBetween, secondsBetween, truckStage, wineryArrivalEta, type DriverJob, type GateFenceKind, type TruckLoad } from '@/lib/driver-jobs';
 
 export type { GpsTruckTip };
 
@@ -178,6 +178,7 @@ function PhoneGateTrack({
             const activity = complete ? gateActivity(job, gate.step) : null;
             const gps = activity ? gateShownGps(job, gate.step) : null;
             const hover = activity ? gateFenceHover(job, gate.step) : null;
+            const leave = gate.step === 5 ? endJobLeaveClock(job) : null;
             const estimate = !complete && gate.step === 4 && eta ? (eta.match(/(\d{2}:\d{2})$/)?.[1] ?? eta) : null;
             return (
               <div key={gate.step} className="flex flex-col items-center" title={hover ?? undefined}>
@@ -195,6 +196,9 @@ function PhoneGateTrack({
                   {complete ? gateClock(stamp) : estimate ?? '--:--'}
                 </div>
                 {activity ? <FenceWord kind={activity} gps={gps} /> : null}
+                {leave && !gps ? (
+                  <span className="mt-0.5 block text-[8px] font-bold leading-none text-[#3f6212]">Left {gateClock(leave)}</span>
+                ) : null}
               </div>
             );
           })}
@@ -301,6 +305,7 @@ function LiveGateDot({
   const activity = complete ? gateActivity(job, step) : null;
   const gps = activity ? gateShownGps(job, step) : null;
   const hoverText = activity ? gateFenceHover(job, step) : null;
+  const leave = step === 5 ? endJobLeaveClock(job) : null;
   const estimate = !complete && step === 4 && eta ? (eta.match(/(\d{2}:\d{2})$/)?.[1] ?? eta) : null;
   const stamp = job[gate.key];
   const startedOn = step === 1 && complete ? gateStartDate(stamp) : null;
@@ -352,6 +357,9 @@ function LiveGateDot({
         ) : (
           <span className="mt-1 block h-[8px]" />
         )}
+        {leave && !gps ? (
+          <span className="mt-0.5 block text-[8px] font-bold leading-none text-[#3f6212]">Left {gateClock(leave)}</span>
+        ) : null}
       </div>
       <GatePointCard
         open={card.open}

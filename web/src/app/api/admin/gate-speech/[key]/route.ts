@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { clearGateSpeechAudio, generateGateSpeech, saveGateSpeechChime, saveGateSpeechRepeat, saveGateSpeechSound, saveGateSpeechText } from '@/lib/gate-speech';
+import { clearGateSpeechAudio, generateGateSpeech, saveGateSpeechChime, saveGateSpeechChimeCount, saveGateSpeechRepeat, saveGateSpeechSound, saveGateSpeechText } from '@/lib/gate-speech';
 import { isGateSpeechKey } from '@/lib/gate-speech-scenarios';
 
 function speechText(body: unknown): string {
@@ -12,25 +12,28 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ ke
   try {
     const { key } = await params;
     if (!isGateSpeechKey(key)) return NextResponse.json({ error: 'That alert was not found.' }, { status: 404 });
-    const body = (await request.json()) as { text?: unknown; chime?: unknown; playCount?: unknown; gapSeconds?: unknown; sound?: unknown };
+    const body = (await request.json()) as { text?: unknown; chime?: unknown; chimeCount?: unknown; playCount?: unknown; gapSeconds?: unknown; sound?: unknown };
     const hasText = typeof body.text === 'string';
     const hasChime = typeof body.chime === 'string';
+    const hasChimeCount = typeof body.chimeCount === 'number';
     const hasRepeat = typeof body.playCount === 'number' && typeof body.gapSeconds === 'number';
     const hasSound = typeof body.sound === 'string';
-    if (!hasText && !hasChime && !hasRepeat && !hasSound) {
+    if (!hasText && !hasChime && !hasChimeCount && !hasRepeat && !hasSound) {
       return NextResponse.json({ error: 'Enter the words to speak.' }, { status: 400 });
     }
     const clip = hasSound
       ? await saveGateSpeechSound(key, body.sound as string)
       : hasRepeat
         ? await saveGateSpeechRepeat(key, body.playCount as number, body.gapSeconds as number)
-        : hasChime
-          ? await saveGateSpeechChime(key, body.chime as string)
-          : await saveGateSpeechText(key, speechText(body));
+        : hasChimeCount
+          ? await saveGateSpeechChimeCount(key, body.chimeCount as number)
+          : hasChime
+            ? await saveGateSpeechChime(key, body.chime as string)
+            : await saveGateSpeechText(key, speechText(body));
     return NextResponse.json({ clip });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    const status = /enter the words|under \d+ characters|choose a chime|play the alert|pause between|choose text/i.test(message) ? 400 : 500;
+    const status = /enter the words|under \d+ characters|choose a chime|play the alert|loop the alert|put the chime|pause between|choose text|chime file is missing/i.test(message) ? 400 : 500;
     return NextResponse.json({ error: message }, { status });
   }
 }

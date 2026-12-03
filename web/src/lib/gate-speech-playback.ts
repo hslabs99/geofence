@@ -1,5 +1,3 @@
-import { chimeFileUrl } from '@/lib/gate-speech-chimes';
-
 type AudioNav = Navigator & { audioSession?: { type: string } };
 
 function alertSession() {
@@ -13,20 +11,20 @@ function alertSession() {
 let current: { stop: () => void } | null = null;
 
 /**
- * Plays one chime, then the speech file.
- * onEnded runs when that pair finishes. It does not run when stop() cuts it off.
+ * Plays one prebuilt alert file.
+ * The file already contains the chime, repeated, then the speech.
+ * onEnded runs when that file finishes. It does not run when stop() cuts it off,
+ * and it does not run when the browser refuses play(). A refused play used to
+ * skip a separate wav chime and jump to the speech; one file cannot do that.
  * A new play stops the previous one.
  */
-export function playAlert(
-  speechUrl: string | null,
-  chimeId: string,
+export function playAlertFile(
+  url: string,
   options?: { onEnded?: () => void },
 ): { stop: () => void } {
   current?.stop();
   const release = alertSession();
-  const chimeSrc = chimeFileUrl(chimeId);
-  const chime = chimeSrc ? new Audio(chimeSrc) : null;
-  const speech = speechUrl ? new Audio(speechUrl) : null;
+  const audio = new Audio(url);
   let stopped = false;
   let finished = false;
 
@@ -40,32 +38,18 @@ export function playAlert(
   const stop = () => {
     if (stopped) return;
     stopped = true;
-    chime?.pause();
-    speech?.pause();
+    audio.pause();
     release();
     if (current?.stop === stop) current = null;
   };
 
-  let speechStarted = false;
-  const startSpeech = () => {
-    if (stopped || speechStarted) return;
-    speechStarted = true;
-    if (!speech) {
-      finish();
-      return;
-    }
-    speech.addEventListener('ended', finish);
-    speech.addEventListener('error', finish);
-    void speech.play().catch(() => finish());
-  };
-
-  if (chime) {
-    chime.addEventListener('error', startSpeech);
-    chime.addEventListener('ended', startSpeech);
-    void chime.play().catch(() => startSpeech());
-  } else {
-    startSpeech();
-  }
+  audio.addEventListener('ended', finish);
+  audio.addEventListener('error', () => {
+    /* A missing file ends this play. It does not burn the rest of the loop. */
+  });
+  void audio.play().catch(() => {
+    /* Autoplay can refuse the file. Leave the loop where it is so a later alert can try. */
+  });
 
   current = { stop };
   return current;

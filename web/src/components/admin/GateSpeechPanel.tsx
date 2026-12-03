@@ -7,9 +7,11 @@ import {
   isGateSpeechChime,
   type GateSpeechChime,
 } from '@/lib/gate-speech-chimes';
-import { playAlert } from '@/lib/gate-speech-playback';
+import { playAlertFile } from '@/lib/gate-speech-playback';
 import {
   GATE_SPEECH_ACCENTS,
+  GATE_SPEECH_CHIME_COUNT_MAX,
+  GATE_SPEECH_CHIME_COUNT_MIN,
   GATE_SPEECH_GAP_MAX,
   GATE_SPEECH_GAP_MIN,
   GATE_SPEECH_GENDERS,
@@ -19,7 +21,6 @@ import {
   GATE_SPEECH_SOUNDS,
   defaultVoiceForGender,
   gateSpeechInstructions,
-  gateSpeechParts,
   voicesForGender,
   type GateSpeechAccent,
   type GateSpeechGender,
@@ -40,11 +41,14 @@ type Clip = {
   spokenPrompt: string | null;
   spokenVoice: string | null;
   chime: GateSpeechChime | typeof GATE_SPEECH_CHIME_NONE;
+  chimeCount: number;
   playCount: number;
   gapSeconds: number;
   sound: GateSpeechSound;
   hasAudio: boolean;
   bytes: number;
+  hasAlert: boolean;
+  alertBytes: number;
   generatedAt: string | null;
 };
 
@@ -53,16 +57,12 @@ function fileSize(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-function playClip(key: string, version: string | null, chimeId: string, sound: string, hasAudio: boolean) {
-  const parts = gateSpeechParts(sound, chimeId, hasAudio);
-  playAlert(
-    parts.speech ? `/api/gate-speech/${key}?v=${encodeURIComponent(version ?? '')}&t=${Date.now()}` : null,
-    parts.chimeId,
-  );
+function playClip(key: string) {
+  playAlertFile(`/api/gate-speech/${key}?t=${Date.now()}`);
 }
 
 function playChime(chimeId: string) {
-  playAlert(null, chimeId);
+  playAlertFile(`/api/gate-speech/preview-chime?id=${encodeURIComponent(chimeId)}&t=${Date.now()}`);
 }
 
 function GateSpeechPanel() {
@@ -80,7 +80,10 @@ function GateSpeechPanel() {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [chimeBusyKey, setChimeBusyKey] = useState<string | null>(null);
   const [repeatDrafts, setRepeatDrafts] = useState<Record<string, { playCount: string; gapSeconds: string }>>({});
+  const [chimeCountDrafts, setChimeCountDrafts] = useState<Record<string, string>>({});
   const [promptBusy, setPromptBusy] = useState(false);
+  const [generatingAll, setGeneratingAll] = useState(false);
+  const [generatedNote, setGeneratedNote] = useState<string | null>(null);
 
   async function load() {
     const res = await fetch('/api/admin/gate-speech', { cache: 'no-store' });
@@ -168,10 +171,46 @@ function GateSpeechPanel() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error ?? res.statusText);
-      const saved = data.clip as Clip;
-      setClips((current) => current.map((row) => (row.key === key ? { ...row, chime: saved.chime } : row)));
+      replaceClip(data.clip as Clip);
     } catch (err) {
       setClips((current) => current.map((row) => (row.key === key ? { ...row, chime: previous } : row)));
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setChimeBusyKey(null);
+    }
+  }
+
+  async function saveChimeCount(key: GateSpeechKey, chimeCount: number, saved: number) {
+    if (chimeCount === saved) {
+      setChimeCountDrafts((current) => {
+        const next = { ...current };
+        delete next[key];
+        return next;
+      });
+      return;
+    }
+    setChimeBusyKey(key);
+    setError(null);
+    try {
+      const res = await fetch(`/api/admin/gate-speech/${key}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chimeCount }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error ?? res.statusText);
+      replaceClip(data.clip as Clip);
+      setChimeCountDrafts((current) => {
+        const next = { ...current };
+        delete next[key];
+        return next;
+      });
+    } catch (err) {
+      setChimeCountDrafts((current) => {
+        const next = { ...current };
+        delete next[key];
+        return next;
+      });
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setChimeBusyKey(null);
@@ -189,8 +228,7 @@ function GateSpeechPanel() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error ?? res.statusText);
-      const saved = data.clip as Clip;
-      setClips((current) => current.map((row) => (row.key === key ? { ...row, sound: saved.sound } : row)));
+      replaceClip(data.clip as Clip);
     } catch (err) {
       setClips((current) => current.map((row) => (row.key === key ? { ...row, sound: previous } : row)));
       setError(err instanceof Error ? err.message : String(err));
@@ -272,6 +310,42 @@ function GateSpeechPanel() {
     }
   }
 
+  async function generateAll() {
+    setGeneratingAll(true);
+    setError(null);
+    setGeneratedNote(null);
+    try {
+      const res = await fetch('/api/admin/gate-speech/generate-all', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clips: clips.map((clip) => ({
+            key: clip.key,
+            text: drafts[clip.key] ?? clip.speechText,
+            chimeCount: Number(chimeCountDrafts[clip.key] ?? clip.chimeCount),
+          })),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error ?? res.statusText);
+      const rows = Array.isArray(data?.clips) ? (data.clips as Clip[]) : [];
+      setClips(rows);
+      setDrafts(Object.fromEntries(rows.map((row) => [row.key, row.speechText])));
+      setChimeCountDrafts({});
+      const generated = typeof data?.generated === 'number' ? data.generated : rows.length;
+      setGeneratedNote(
+        generated === 0
+          ? 'Nothing to generate. Every alert is set to Nothing.'
+          : `Generated ${generated} ${generated === 1 ? 'alert' : 'alerts'}.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      await load().catch(() => undefined);
+    } finally {
+      setGeneratingAll(false);
+    }
+  }
+
   async function generate(key: GateSpeechKey) {
     setBusyKey(key);
     setError(null);
@@ -309,10 +383,24 @@ function GateSpeechPanel() {
   return (
     <div className="mt-6 max-w-3xl">
       <p className="text-sm text-zinc-600 dark:text-zinc-400">
-        Each row is one fence alert on the driver phone. Edit the words, then generate the speech.
-        The clip is stored in the database and written to <span className="font-mono">public/gate-speech</span>.
-        The phone plays it when that alert appears. Deploying those files, or using this same database, is what makes them available on the live server.
+        Each row is one fence alert on the driver phone. Generate records the voice on this machine and merges it with that row’s chime into one mp3 in <span className="font-mono">public/gate-speech</span>.
+        The phone plays that file. It does not play a chime of its own and then a separate recording.
+        Committing those mp3s carries the whole sound to the live server. Loop and gap stay in the database and are not inside the file.
       </p>
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          disabled={generatingAll || clips.length === 0}
+          onClick={() => void generateAll()}
+          className="rounded bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900"
+        >
+          {generatingAll ? 'Generating all…' : 'Generate all'}
+        </button>
+        <p className="text-xs text-zinc-500">
+          Records each voice and merges it with that row’s chime into one file. Alerts set to Nothing are left alone. Uses the saved voice.
+        </p>
+      </div>
+      {generatedNote && <p className="mt-2 text-sm text-zinc-700 dark:text-zinc-200">{generatedNote}</p>}
       {error && (
         <div className="mt-4 rounded bg-red-100 p-3 text-sm text-red-800 dark:bg-red-900/30 dark:text-red-200">{error}</div>
       )}
@@ -363,7 +451,7 @@ function GateSpeechPanel() {
         </div>
         <fieldset className="mt-4">
           <legend className="text-sm text-zinc-700 dark:text-zinc-200">Try a chime</legend>
-          <p className="mt-1 text-xs text-zinc-500">Hear a sound here. Each alert below keeps its own choice, played before that speech.</p>
+          <p className="mt-1 text-xs text-zinc-500">Hear a chime here as a sound file. The phone plays that same kind of file, with the speech already mixed in.</p>
           <div className="mt-2 flex flex-col gap-1">
             {GATE_SPEECH_CHIMES.map((item) => (
               <div key={item.id} className="flex items-center gap-2">
@@ -415,8 +503,8 @@ function GateSpeechPanel() {
           const dirty = draft !== clip.speechText;
           const staleText = clip.hasAudio && clip.spokenText != null && clip.spokenText !== clip.speechText;
           const stalePrompt = clip.hasAudio && (clip.spokenPrompt !== gateSpeechInstructions(prompt, accent) || clip.spokenVoice !== voice);
-          const busy = busyKey === clip.key;
-          const parts = gateSpeechParts(clip.sound, clip.chime, clip.hasAudio);
+          const busy = generatingAll || busyKey === clip.key;
+          const canPlay = clip.sound !== 'off' && (clip.chime !== 'none' || clip.hasAudio);
           return (
             <section key={clip.key} className="rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-900">
               <div className="flex flex-wrap items-center gap-2">
@@ -456,7 +544,24 @@ function GateSpeechPanel() {
                   ))}
                 </select>
               </label>
-              <p className="mt-1 text-xs text-zinc-500">Played before this speech. None skips the chime.</p>
+              <p className="mt-1 text-xs text-zinc-500">Copied into the alert file ahead of the speech. None leaves the file as speech only.</p>
+              <label className="mt-3 block text-sm text-zinc-700 dark:text-zinc-200">
+                Chimes in the file
+                <input
+                  type="number"
+                  min={GATE_SPEECH_CHIME_COUNT_MIN}
+                  max={GATE_SPEECH_CHIME_COUNT_MAX}
+                  inputMode="numeric"
+                  disabled={chimeBusyKey === clip.key || clip.chime === 'none'}
+                  value={chimeCountDrafts[clip.key] ?? String(clip.chimeCount)}
+                  onChange={(event) => setChimeCountDrafts((current) => ({ ...current, [clip.key]: event.target.value }))}
+                  onBlur={(event) => void saveChimeCount(clip.key, Number(event.currentTarget.value), clip.chimeCount)}
+                  className="mt-1 w-full rounded border border-zinc-300 bg-white px-2 py-1.5 text-sm disabled:opacity-50 dark:border-zinc-600 dark:bg-zinc-800"
+                />
+              </label>
+              <p className="mt-1 text-xs text-zinc-500">
+                The server builds one file: the chime this many times, then the speech. Three chimes means three strikes in that file, then the words.
+              </p>
               <label className="mt-3 block text-sm text-zinc-700 dark:text-zinc-200">
                 Play
                 <select
@@ -472,7 +577,7 @@ function GateSpeechPanel() {
               <p className="mt-1 text-xs text-zinc-500">Nothing turns this alert off. The phone stays quiet for this gate.</p>
               <div className="mt-3 grid gap-3 sm:grid-cols-2">
                 <label className="block text-sm text-zinc-700 dark:text-zinc-200">
-                  Times to play
+                  Times to loop
                   <input
                     type="number"
                     min={GATE_SPEECH_PLAY_MIN}
@@ -496,7 +601,7 @@ function GateSpeechPanel() {
                   />
                 </label>
                 <label className="block text-sm text-zinc-700 dark:text-zinc-200">
-                  Seconds between
+                  Seconds between loops
                   <input
                     type="number"
                     min={GATE_SPEECH_GAP_MIN}
@@ -521,7 +626,7 @@ function GateSpeechPanel() {
                 </label>
               </div>
               <p className="mt-1 text-xs text-zinc-500">
-                The phone plays this alert this many times, then stops. Seconds between is the pause after each play. One time has no pause.
+                The phone plays the file, waits, then plays it again. One loop has no pause. This does not rebuild the file.
               </p>
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <button
@@ -542,8 +647,8 @@ function GateSpeechPanel() {
                 </button>
                 <button
                   type="button"
-                  disabled={!parts.speech && parts.chimeId === 'none'}
-                  onClick={() => playClip(clip.key, clip.generatedAt, clip.chime, clip.sound, clip.hasAudio)}
+                  disabled={!canPlay}
+                  onClick={() => playClip(clip.key)}
                   className="rounded border border-zinc-300 px-3 py-1.5 text-sm disabled:opacity-50 dark:border-zinc-600"
                 >
                   Play
@@ -558,9 +663,14 @@ function GateSpeechPanel() {
                 </button>
               </div>
               <p className="mt-2 text-xs text-zinc-500">
+                {clip.hasAlert
+                  ? `Alert file ${fileSize(clip.alertBytes)}`
+                  : clip.sound === 'off'
+                    ? 'This alert is silent.'
+                    : 'No alert file yet.'}
                 {clip.hasAudio
-                  ? `Speech file${clip.generatedAt ? ` ${clip.generatedAt} UTC` : ''} · ${fileSize(clip.bytes)}`
-                  : 'No speech file yet.'}
+                  ? ` Speech${clip.generatedAt ? ` ${clip.generatedAt} UTC` : ''} · ${fileSize(clip.bytes)}.`
+                  : ' No speech file yet.'}
                 {staleText ? ' Generate again so the file matches this text.' : ''}
                 {stalePrompt ? ' Generate again so the file matches the gender, accent, and prompt.' : ''}
                 {dirty ? ' Text is not saved yet.' : ''}

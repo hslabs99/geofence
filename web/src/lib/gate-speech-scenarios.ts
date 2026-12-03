@@ -173,6 +173,10 @@ export function gateSpeechParts(sound: string, chimeId: string, hasAudio: boolea
 
 export const GATE_SPEECH_PLAY_MIN = 1;
 export const GATE_SPEECH_PLAY_MAX = 10;
+/** How many times the chime is copied into the one alert file, before the speech. */
+export const GATE_SPEECH_CHIME_COUNT_MIN = 1;
+export const GATE_SPEECH_CHIME_COUNT_MAX = 10;
+export const GATE_SPEECH_CHIME_COUNT_DEFAULT = 1;
 export const GATE_SPEECH_GAP_MIN = 5;
 export const GATE_SPEECH_GAP_MAX = 300;
 export const GATE_SPEECH_GAP_DEFAULT = 30;
@@ -184,7 +188,14 @@ export function defaultPlayCount(alert: 'amber' | 'red'): number {
 
 export function parsePlayCount(value: number): number {
   if (!Number.isInteger(value) || value < GATE_SPEECH_PLAY_MIN || value > GATE_SPEECH_PLAY_MAX) {
-    throw new Error(`Play the alert between ${GATE_SPEECH_PLAY_MIN} and ${GATE_SPEECH_PLAY_MAX} times.`);
+    throw new Error(`Loop the alert between ${GATE_SPEECH_PLAY_MIN} and ${GATE_SPEECH_PLAY_MAX} times.`);
+  }
+  return value;
+}
+
+export function parseChimeCount(value: number): number {
+  if (!Number.isInteger(value) || value < GATE_SPEECH_CHIME_COUNT_MIN || value > GATE_SPEECH_CHIME_COUNT_MAX) {
+    throw new Error(`Put the chime in the file between ${GATE_SPEECH_CHIME_COUNT_MIN} and ${GATE_SPEECH_CHIME_COUNT_MAX} times.`);
   }
   return value;
 }

@@ -5,12 +5,12 @@ import { useParams } from 'next/navigation';
 import LocationServiceStatus from '@/components/LocationServiceStatus';
 import ApproachMeters, { useJobApproach } from '@/components/driver/ApproachMeters';
 import JourneyFields from '@/components/driver/JourneyFields';
-import { DriverLink } from '@/components/driver/driver-nav';
+import { DriverLink, useDriverNav } from '@/components/driver/driver-nav';
 import DriverDiversionControl from '@/components/driver/DriverDiversionControl';
 import DriverJobLog from '@/components/driver/DriverJobLog';
 import GateSpeechPlayer from '@/components/driver/GateSpeechPlayer';
 import GateTrack from '@/components/driver/GateTrack';
-import { DRIVER_GATES, completedGateCount, gateActivity, gateClock, gateFenceHover, gateShownGps, jobDetailsConfirmed, phoneLocalStamp, wineryArrivalEta, type DriverJob, type JobLegs } from '@/lib/driver-jobs';
+import { DRIVER_GATES, completedGateCount, driverOpenKey, endJobLeaveClock, gateActivity, gateClock, gateFenceHover, gateShownGps, jobDetailsConfirmed, phoneLocalStamp, wineryArrivalEta, type DriverJob, type JobLegs } from '@/lib/driver-jobs';
 import type { JourneyCaptureKey } from '@/lib/journey-capture';
 import { staffActorPayload } from '@/lib/staff-session';
 
@@ -222,6 +222,7 @@ function legsFrom(data: { legs?: Partial<JobLegs> | null }): JobLegs | null {
 
 export default function DriverJobScreen({ id: idProp, mode = null }: { id?: string; mode?: DriverScreenMode }) {
   const params = useParams<{ id?: string }>();
+  const nav = useDriverNav();
   const id = idProp ?? params.id ?? '';
   const watch = mode === 'watch';
   const control = mode === 'control';
@@ -248,6 +249,8 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
   const [diversionRefresh, setDiversionRefresh] = useState(0);
   const [view, setView] = useState<'job' | 'log'>('job');
   const [jobPollMs, setJobPollMs] = useState(600_000);
+  const [blocked, setBlocked] = useState<string | null>(null);
+  const [closing, setClosing] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -285,6 +288,54 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
       cancelled = true;
     };
   }, [id]);
+
+  useEffect(() => {
+    if (watch || control || !id) return;
+    const driverKey = driverOpenKey(nav);
+    if (!driverKey) return;
+    let cancelled = false;
+    fetch(`/api/driver-jobs/${encodeURIComponent(id)}/open`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ driverKey }),
+    })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data?.error ?? response.statusText);
+        return data;
+      })
+      .then((data) => {
+        if (!cancelled && data?.row) setJob(data.row as DriverJob);
+      })
+      .catch((err) => {
+        if (!cancelled) setBlocked(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [watch, control, id, nav]);
+
+  async function closeJob() {
+    if (!id || closing) return;
+    const driverKey = driverOpenKey(nav);
+    setClosing(true);
+    setMenuOpen(false);
+    try {
+      if (driverKey) {
+        const response = await fetch(`/api/driver-jobs/${encodeURIComponent(id)}/open`, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ driverKey }),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data?.error ?? response.statusText);
+      }
+      nav.push('/home');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setClosing(false);
+    }
+  }
 
   useEffect(() => {
     if (!control || !id) return;
@@ -582,6 +633,16 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
                   >
                     Log
                   </button>
+                  {!watch && !control && job && !job.step_5_click?.trim() && (
+                    <button
+                      type="button"
+                      disabled={closing}
+                      onClick={() => void closeJob()}
+                      className="block w-full border-t border-[#eaecf0] px-4 py-3 text-left text-base text-[#1c2430] disabled:opacity-60"
+                    >
+                      {closing ? 'Closing…' : 'Close job'}
+                    </button>
+                  )}
                   {!watch && (
                     <button
                       type="button"
@@ -618,7 +679,14 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
       )}
       {error && <p className="mx-4 mb-3 rounded-xl bg-[#fee4e2] px-3 py-2 text-base text-[#b42318]">{error}</p>}
 
-      {loading ? (
+      {blocked ? (
+        <div className="mx-4 mb-3 rounded-xl bg-[#e6f3ec] px-4 py-3">
+          <p className="text-base text-[#1f7a4d]">{blocked}</p>
+          <DriverLink to="/home" className="mt-2 inline-block text-base font-semibold text-[#175cd3]">
+            Job list
+          </DriverLink>
+        </div>
+      ) : loading ? (
         <p className="px-4 text-base text-[#667085]">Loading job…</p>
       ) : !job ? (
         <p className="px-4 text-base text-[#667085]">Job not found.</p>
@@ -681,6 +749,7 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
                 : gate.step === 4 && wineryEta
                   ? `Step ${gate.step} · ${gate.title} · ${wineryEta}`
                   : `Step ${gate.step} · ${gate.title}`;
+              const leave = gate.step === 5 ? endJobLeaveClock(job) : null;
               const marker = active ? approach.reading?.proximity : null;
               const crossed = active && marker === 'red' ? approach.reading?.crossedAt : null;
               const crossedLabel = crossed
@@ -719,7 +788,8 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
                       className={`ml-2 shrink-0 text-xs font-semibold ${activity === 'hard' ? 'text-[#1f9d55]' : 'text-[#b54708]'}`}
                     >
                       {activity === 'hard' ? 'Hard' : activity === 'soft' ? 'Soft' : 'Manual'}
-                      {gps ? ` ${gateClock(gps)}` : ''}
+                      {gps && activity !== 'manual' ? ` ${gateClock(gps)}` : ''}
+                      {leave && !gps ? ` · left ${gateClock(leave)}` : ''}
                     </span>
                   ) : null}
                   {marker === 'yellow' || marker === 'red' ? (

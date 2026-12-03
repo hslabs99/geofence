@@ -3,6 +3,7 @@ import { loadCurrentLocationSettings } from '@/lib/current-location-poll';
 import { fillCurrentLocationGpsTimeNz } from '@/lib/ensure-current-locations-schema';
 import { ensureTblDriverJobsSchema } from '@/lib/ensure-tbl-driver-jobs-schema';
 import { fenceGpsAtClick, type GateFenceKind, type MetersFix } from '@/lib/driver-jobs';
+import { positionTimeForStorage } from '@/lib/verbatim-time';
 
 type Candidate = {
   id: number;
@@ -81,8 +82,7 @@ export async function fillGateGpsTimes(onlyJobId?: number): Promise<void> {
        AND ($1::int IS NULL OR id = $1)`,
     [onlyJobId ?? null],
   );
-  if (jobs.length === 0) return;
-
+  if (jobs.length > 0) {
   const tracks = await loadTracks(jobs);
   for (const job of jobs) {
     const points = tracks.get(Number(job.id)) ?? [];
@@ -124,6 +124,129 @@ export async function fillGateGpsTimes(onlyJobId?: number): Promise<void> {
         step4?.hardAt ?? null,
         step4 != null && arrivalDone(points.length, job.step_5_click),
       ],
+    );
+  }
+  }
+  await fillWineryHardLeave(onlyJobId);
+}
+
+/**
+ * First completed hard-fence leave after the winery arrival.
+ * The stamp is the last fix still inside the polygon. Empty, and still waiting, while the truck is inside.
+ * A later visit does not replace this leave.
+ */
+function firstHardLeave(fixes: MetersFix[]): { at: string | null; waiting: boolean } {
+  let saw = false;
+  let inside = false;
+  let lastInside: string | null = null;
+  for (const fix of fixes) {
+    if (fix.meters == null || !fix.at) continue;
+    saw = true;
+    if (fix.meters === 0) {
+      inside = true;
+      lastInside = fix.at;
+      continue;
+    }
+    if (inside && lastInside) return { at: lastInside, waiting: false };
+  }
+  if (!saw || inside) return { at: null, waiting: true };
+  return { at: null, waiting: false };
+}
+
+/**
+ * Store the winery hard-fence leave for an ended job.
+ * The End job tap stays as the driver set it. This leave can be later, once the truck is outside.
+ * gpstime itself is not rewritten.
+ */
+async function fillWineryHardLeave(onlyJobId?: number): Promise<void> {
+  const jobs = await query<{
+    id: number;
+    imei: string;
+    truck: string;
+    since_at: string | null;
+    winery_fence: string;
+  }>(
+    `SELECT id,
+            btrim(coalesce(imei, '')) AS imei,
+            btrim(coalesce(truck_id, '')) AS truck,
+            to_char(COALESCE(step_4_click, step_3_click, step_5_click), 'YYYY-MM-DD HH24:MI:SS') AS since_at,
+            btrim(coalesce(nullif(btrim(coalesce(winery_geo_fence, '')), ''), winery_name, '')) AS winery_fence
+     FROM tbl_driver_jobs
+     WHERE step_5_click IS NOT NULL
+       AND step_5_hard_done IS NOT TRUE
+       AND ($1::int IS NULL OR id = $1)`,
+    [onlyJobId ?? null],
+  );
+  const pending = jobs.filter((job) => textOf(job.since_at) && textOf(job.winery_fence) && (textOf(job.imei) || textOf(job.truck)));
+  for (const job of jobs) {
+    if (pending.some((row) => row.id === job.id)) continue;
+    await execute(
+      `UPDATE tbl_driver_jobs SET step_5_hard_done = TRUE WHERE id = $1 AND step_5_hard_done IS NOT TRUE`,
+      [job.id],
+    );
+  }
+  if (pending.length === 0) return;
+  const rows = await query<{ id: number; gpstime_nz: string | null; meters: number | null }>(
+    `SELECT j.id,
+            c.gpstime_nz,
+            round(MIN(ST_Distance(
+              ST_Transform(ST_Force2D(g.geom), 4326)::geography,
+              ST_SetSRID(ST_MakePoint(
+                split_part(c.coordinates, ',', 2)::float8,
+                split_part(c.coordinates, ',', 1)::float8
+              ), 4326)::geography
+            )))::int AS meters
+     FROM unnest($1::int[], $2::text[], $3::text[], $4::text[], $5::text[])
+       AS j(id, imei, truck, since_at, winery_fence)
+     CROSS JOIN LATERAL (
+       SELECT id,
+              to_char(gpstime_nz, 'YYYY-MM-DD HH24:MI:SS') AS gpstime_nz,
+              coordinates
+       FROM tbl_current_locations c
+       WHERE c.gpstime_nz IS NOT NULL
+         AND c.coordinates ~ '^-?[0-9]+(\\.[0-9]+)?,-?[0-9]+(\\.[0-9]+)?$'
+         AND (
+           (j.imei <> '' AND btrim(c.imei) = j.imei)
+           OR (j.truck <> '' AND lower(btrim(c.truck_id)) = lower(btrim(j.truck)))
+         )
+         AND c.gpstime_nz >= j.since_at::timestamp
+       ORDER BY c.gpstime_nz ASC, c.id ASC
+       LIMIT 2000
+     ) c
+     JOIN tbl_geofences g
+       ON g.geom IS NOT NULL
+      AND j.winery_fence <> ''
+      AND lower(btrim(g.fence_name)) = lower(btrim(j.winery_fence))
+     GROUP BY j.id, c.id, c.gpstime_nz
+     ORDER BY j.id, c.gpstime_nz ASC`,
+    [
+      pending.map((job) => job.id),
+      pending.map((job) => textOf(job.imei)),
+      pending.map((job) => textOf(job.truck)),
+      pending.map((job) => textOf(job.since_at)),
+      pending.map((job) => textOf(job.winery_fence)),
+    ],
+  );
+  const byJob = new Map<number, MetersFix[]>();
+  for (const row of rows) {
+    const id = Number(row.id);
+    const at = row.gpstime_nz?.trim() || '';
+    if (!at) continue;
+    const list = byJob.get(id) ?? [];
+    list.push({ at, meters: metersOf(row.meters) });
+    byJob.set(id, list);
+  }
+  for (const job of pending) {
+    const leave = firstHardLeave(byJob.get(Number(job.id)) ?? []);
+    if (leave.waiting) continue;
+    const stamp = leave.at ? positionTimeForStorage(leave.at) : '';
+    await execute(
+      `UPDATE tbl_driver_jobs
+       SET step_5_hard_gps = COALESCE(step_5_hard_gps, CAST(NULLIF($2, '') AS timestamp without time zone)),
+           step_5_hard_done = TRUE
+       WHERE id = $1
+         AND step_5_hard_done IS NOT TRUE`,
+      [job.id, stamp],
     );
   }
 }

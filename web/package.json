@@ -11,7 +11,9 @@
     "check:verbatim": "node scripts/check-verbatim-times.mjs"
   },
   "dependencies": {
+    "@breezystack/lamejs": "^1.2.7",
     "bcryptjs": "^3.0.3",
+    "mpg123-decoder": "^1.0.3",
     "next": "16.1.6",
     "pg": "^8.13.0",
     "react": "19.2.3",
