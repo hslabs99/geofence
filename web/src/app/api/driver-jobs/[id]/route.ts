@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getClient, query } from '@/lib/db';
 import { driverJobWriteFromBody } from '@/lib/driver-job-fields';
-import { dismissDriverJob, ensureDriverJobDismissedSchema } from '@/lib/driver-job-dismiss';
+import { clearDismissedDriverJob, dismissDriverJob, ensureDriverJobDismissedSchema } from '@/lib/driver-job-dismiss';
 import { ensureDriverDiversionsSchema } from '@/lib/driver-diversions';
 import { ensureDriverJobLogSchema } from '@/lib/driver-job-log';
 import { ensureTblDriverJobsSchema } from '@/lib/ensure-tbl-driver-jobs-schema';
@@ -10,6 +10,8 @@ import { ensureVworkJobFeedSchema } from '@/lib/ensure-vwork-job-feed-schema';
 import { readJobLegs } from '@/lib/gate-proximity';
 import { DRIVER_JOB_COLUMNS, type DriverJob } from '@/lib/driver-jobs';
 import { fillGateGpsTimes } from '@/lib/fill-gate-gps';
+import { captureKeysForJob } from '@/lib/driver-additional-questions';
+import { customFieldNamesFor, enabledCustomFieldIndex } from '@/lib/driver-custom-field-display';
 import { platesToConfirm } from '@/lib/truck-plates';
 import { loadCurrentLocationSettings } from '@/lib/current-location-poll';
 
@@ -32,7 +34,15 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     const plates = row.step_0_click?.trim() ? null : await platesToConfirm(row);
     const legs = await readJobLegs(row);
     const driverJobPollSeconds = (await loadCurrentLocationSettings()).driverJobPollSeconds;
-    return NextResponse.json({ row, plates, legs, driverJobPollSeconds });
+    const captureKeys = await captureKeysForJob(row.vwork_account, row.template);
+    const customFieldNames = customFieldNamesFor(await enabledCustomFieldIndex(), row.vwork_account, row.template);
+    return NextResponse.json({
+      row: { ...row, customFieldNames },
+      plates,
+      legs,
+      driverJobPollSeconds,
+      captureKeys,
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: msg }, { status: 500 });
@@ -84,8 +94,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   }
 }
 
-/** DELETE: remove one job from the queue and keep the VWork feed from copying it back. */
-export async function DELETE(_request: Request, { params }: { params: Promise<{ id: string }> }) {
+/** DELETE: remove one job from the queue. ?reimport=1 leaves it free for the VWork feed to copy back. */
+export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     await ensureTblDriverJobsSchema();
     await ensureDriverJobDismissedSchema();
@@ -98,6 +108,7 @@ export async function DELETE(_request: Request, { params }: { params: Promise<{ 
     if (!Number.isInteger(jobId) || jobId <= 0) {
       return NextResponse.json({ error: 'Job not found' }, { status: 404 });
     }
+    const reimport = new URL(request.url).searchParams.get('reimport') === '1';
 
     const client = await getClient();
     try {
@@ -111,7 +122,9 @@ export async function DELETE(_request: Request, { params }: { params: Promise<{ 
         await client.query('ROLLBACK');
         return NextResponse.json({ error: 'Job not found' }, { status: 404 });
       }
-      await dismissDriverJob(client, row.job_id);
+      const vworkJobId = String(row.job_id ?? '');
+      if (reimport) await clearDismissedDriverJob(client, vworkJobId);
+      else await dismissDriverJob(client, vworkJobId);
       await client.query(`DELETE FROM tbl_driver_job_log WHERE driver_job_id = $1`, [jobId]);
       await client.query(`DELETE FROM tbl_driver_job_diversions WHERE driver_job_id = $1`, [jobId]);
       await client.query(`DELETE FROM vwork_gate_updates WHERE driver_job_id = $1`, [jobId]);
@@ -121,7 +134,8 @@ export async function DELETE(_request: Request, { params }: { params: Promise<{ 
         return NextResponse.json({ error: 'Job not found' }, { status: 404 });
       }
       await client.query('COMMIT');
-      return NextResponse.json({ ok: true, row });
+      const blocked = !reimport && vworkJobId.trim() !== '';
+      return NextResponse.json({ ok: true, reimport, blocked, row });
     } catch (err) {
       await client.query('ROLLBACK').catch(() => undefined);
       throw err;

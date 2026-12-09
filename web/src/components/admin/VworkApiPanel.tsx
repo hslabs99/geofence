@@ -12,6 +12,7 @@ type LogRow = {
 type Settings = {
   pollIntervalSeconds: number;
   lookbackDays: number;
+  jobSeason: number;
 };
 
 type AccountStatus = {
@@ -60,6 +61,7 @@ export function VworkApiPanel({
   const [busy, setBusy] = useState(false);
   const [pollSeconds, setPollSeconds] = useState('60');
   const [lookbackDays, setLookbackDays] = useState('2');
+  const [jobSeason, setJobSeason] = useState('2027');
   const [dirty, setDirty] = useState(false);
   const [tick, setTick] = useState(0);
   const [driverSync, setDriverSync] = useState<string | null>(null);
@@ -97,6 +99,7 @@ export function VworkApiPanel({
     if (dirty || !status?.settings) return;
     setPollSeconds(String(status.settings.pollIntervalSeconds));
     setLookbackDays(String(status.settings.lookbackDays));
+    setJobSeason(String(status.settings.jobSeason ?? 2027));
   }, [dirty, status]);
 
   async function syncDrivers() {
@@ -138,6 +141,7 @@ export function VworkApiPanel({
           action,
           pollIntervalSeconds: Number(pollSeconds),
           lookbackDays: Number(lookbackDays),
+          jobSeason: Number(jobSeason),
         }),
       });
       const data = (await response.json()) as Status;
@@ -222,6 +226,21 @@ export function VworkApiPanel({
             className="mx-2 w-20 rounded border border-zinc-300 bg-white px-2 py-1.5 text-sm dark:border-zinc-600 dark:bg-zinc-800"
           />
           seconds
+        </label>
+        <label className="text-sm text-zinc-700 dark:text-zinc-200">
+          Tag jobs as season =
+          <input
+            type="number"
+            min={2000}
+            max={2100}
+            step={1}
+            value={jobSeason}
+            onChange={(event) => {
+              setDirty(true);
+              setJobSeason(event.target.value);
+            }}
+            className="mx-2 w-20 rounded border border-zinc-300 bg-white px-2 py-1.5 text-sm dark:border-zinc-600 dark:bg-zinc-800"
+          />
         </label>
         <label className="text-sm text-zinc-700 dark:text-zinc-200">
           Updated in the last

@@ -10,12 +10,15 @@ import { driverReadRemainSec, driverReadWaitMs } from '@/lib/driver-read-schedul
 type Row = {
   id: number;
   truck_id: string | null;
+  imei?: string | null;
   location: string | null;
+  gpstime?: string | null;
   gpstime_nz: string | null;
   polltime: string | null;
   coordinates: string | null;
   fencename: string | null;
   softfencename: string | null;
+  battery?: string | null;
 };
 
 type Status = {
@@ -26,10 +29,16 @@ type Status = {
   driverAppPollSeconds?: number;
   lastPolltime: string | null;
   truckId: string | null;
+  imei?: string | null;
+  battery?: string | null;
+  deviceName?: string | null;
+  deviceNote?: string | null;
   truck: Row | null;
   latest: Row | null;
   error?: string;
 };
+
+type PhoneLogin = { email: string; name: string; truck: string };
 
 function field(label: string, value: string | null | undefined) {
   return (
@@ -48,8 +57,10 @@ function RowCard({ title, row, empty, hideTimes = false }: { title: string; row:
       {row ? (
         <>
           <p className="mt-1 text-base font-semibold">{row.truck_id || '—'}</p>
-          {hideTimes ? null : field('Fetched', row.polltime ? `${row.polltime} NZ` : null)}
-          {hideTimes ? null : field('GPS', row.gpstime_nz ? `${row.gpstime_nz} NZ${gpsAge != null ? ` (${gpsAge}s)` : ''}` : null)}
+          {row.imei ? field('IMEI', row.imei) : null}
+          {row.battery ? field('Battery', row.battery) : null}
+          {hideTimes ? null : field('Fetched', row.polltime ? `${row.polltime}` : null)}
+          {hideTimes ? null : field('GPS', row.gpstime_nz ? `${row.gpstime_nz} NZ${gpsAge != null ? ` (${gpsAge}s)` : ''}` : row.gpstime || null)}
           {field('Where', row.location)}
           {field('Coordinates', row.coordinates)}
           {field('Fence', row.fencename)}
@@ -62,15 +73,15 @@ function RowCard({ title, row, empty, hideTimes = false }: { title: string; row:
   );
 }
 
-function reading(status: Status | null, truckId: string | null): string {
+function reading(status: Status | null): string {
   if (!status) return 'Checking the location service.';
+  if (status.deviceNote) return status.deviceNote;
   if (!status.running) return 'The location service is stopped.';
-  if (!truckId) return 'The location service is running.';
-  if (!status.truck) return 'The service is running. There is no row yet for this truck.';
+  if (!status.truck) return 'The service is running. This login has no stored reading.';
   if (status.latest && status.truck.polltime && status.truck.polltime === status.latest.polltime) {
-    return 'This truck was in the latest poll.';
+    return 'This device was in the latest poll.';
   }
-  return 'A newer poll has a row for another truck. This truck was not in that poll.';
+  return 'A newer poll has a row for another device. This device was not in that poll.';
 }
 
 export default function LocationServiceStatus({
@@ -90,13 +101,16 @@ export default function LocationServiceStatus({
   const pathname = driverNav?.pathname ?? routePath;
   const [status, setStatus] = useState<Status | null>(null);
   const [open, setOpen] = useState(false);
-  const [truckId, setTruckId] = useState<string | null>(null);
+  const [login, setLogin] = useState<PhoneLogin>({ email: '', name: '', truck: '' });
   const [receivedAt, setReceivedAt] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const fillRef = useRef(0);
-  const gpsStamp = status?.truck?.gpstime_nz || status?.latest?.gpstime_nz || null;
+  const gpsStamp =
+    variant === 'phone'
+      ? status?.truck?.gpstime_nz || status?.truck?.gpstime || null
+      : status?.truck?.gpstime_nz || status?.latest?.gpstime_nz || null;
 
-  const hidden = variant === 'phone' && pathname === '/driver';
+  const hidden = variant === 'phone' && (pathname === '/driver' || pathname === '/driver/install');
   const onJob = /^\/driver\/job\//.test(pathname);
   const onJobsList = pathname === '/driver/home';
   const idle = hidden || (variant === 'phone' && !inline && (onJob || onJobsList));
@@ -106,43 +120,30 @@ export default function LocationServiceStatus({
     let cancelled = false;
     async function resolveTruck() {
       if (variant !== 'phone') {
-        if (!cancelled) setTruckId(null);
+        if (!cancelled) setLogin({ email: '', name: '', truck: '' });
         return;
       }
-      const jobMatch = pathname.match(/^\/driver\/job\/([^/]+)/);
-      if (jobMatch) {
-        try {
-          const res = await fetch(`/api/driver-jobs/${jobMatch[1]}`, { cache: 'no-store' });
-          const data = await res.json();
-          const id = typeof data?.row?.truck_id === 'string' ? data.row.truck_id.trim() : '';
-          if (!cancelled && id) {
-            setTruckId(id);
-            return;
-          }
-        } catch {
-          /* fall through to the signed-in truck */
-        }
-      }
-      const fromNav = driverNav?.truckRego?.trim() || '';
-      if (fromNav) {
-        if (!cancelled) setTruckId(fromNav);
-        return;
-      }
-      let rego = '';
+      let email = driverNav?.email?.trim() || '';
+      let name = driverNav?.driverName?.trim() || '';
+      let truck = driverNav?.truckRego?.trim() || '';
       try {
         const raw = localStorage.getItem(GEODATA_USER_STORAGE_KEY);
-        const user = raw ? (JSON.parse(raw) as { truckRego?: string }) : null;
-        rego = typeof user?.truckRego === 'string' ? user.truckRego.trim() : '';
+        const user = raw
+          ? (JSON.parse(raw) as { email?: string; driverName?: string; truckRego?: string })
+          : null;
+        email = email || (typeof user?.email === 'string' ? user.email.trim() : '');
+        name = name || (typeof user?.driverName === 'string' ? user.driverName.trim() : '');
+        truck = truck || (typeof user?.truckRego === 'string' ? user.truckRego.trim() : '');
       } catch {
-        rego = '';
+        /* the nav identity still stands */
       }
-      if (!cancelled) setTruckId(rego || null);
+      if (!cancelled) setLogin({ email, name, truck });
     }
     void resolveTruck();
     return () => {
       cancelled = true;
     };
-  }, [driverNav?.truckRego, idle, pathname, variant]);
+  }, [driverNav?.driverName, driverNav?.email, driverNav?.truckRego, idle, variant]);
 
   useEffect(() => {
     if (idle) return;
@@ -151,7 +152,12 @@ export default function LocationServiceStatus({
 
     async function load() {
       try {
-        const query = truckId ? `?truck=${encodeURIComponent(truckId)}` : '';
+        const params = new URLSearchParams();
+        if (login.email) params.set('email', login.email);
+        if (login.name) params.set('name', login.name);
+        if (login.truck) params.set('truck', login.truck);
+        const qs = params.toString();
+        const query = qs ? `?${qs}` : '';
         const res = await fetch(`/api/current-locations/status${query}`, { cache: 'no-store' });
         const data = (await res.json()) as Status;
         const arrived = Date.now();
@@ -180,7 +186,7 @@ export default function LocationServiceStatus({
       clearInterval(id);
       if (timer) clearTimeout(timer);
     };
-  }, [idle, truckId, variant]);
+  }, [idle, login.email, login.name, login.truck, variant]);
 
   useEffect(() => {
     if (idle || variant !== 'phone') return;
@@ -198,6 +204,16 @@ export default function LocationServiceStatus({
   const fill = remainSec == null ? 0 : Math.max(0, Math.min(1, remainSec / intervalSeconds));
   const clockNow = nzClockLabel(new Date(now));
   const gpsClock = gpsStamp?.match(/(\d{2}:\d{2}:\d{2})/)?.[1] ?? null;
+  const gpsLabel = gpsClock ?? (status ? 'no read' : '—');
+  const deviceTitle = [
+    status?.imei ? `IMEI ${status.imei}` : null,
+    status?.deviceName ? status.deviceName : null,
+    status?.battery ? `Battery ${status.battery}` : null,
+    gpsStamp,
+    status?.deviceNote,
+  ]
+    .filter(Boolean)
+    .join(' · ');
   const countLabel = remainSec == null ? '—' : String(remainSec);
 
   const alignStart = align === 'start';
@@ -206,19 +222,20 @@ export default function LocationServiceStatus({
   const button =
     variant === 'phone' && look === 'queue' ? (
       <div className="flex w-28 shrink-0 flex-col gap-1">
-        <p className="text-right font-mono text-[11px] leading-none tabular-nums text-ink" title={gpsStamp ?? undefined}>
+        <p className="text-right font-mono text-[11px] leading-none tabular-nums text-ink" title={deviceTitle || undefined}>
           <span className="text-muted">GPS </span>
-          {gpsClock ?? '—'}
+          {gpsLabel}
         </p>
+        {status?.battery ? (
+          <p className="text-right text-[11px] leading-none text-muted" title={deviceTitle || undefined}>
+            {status.battery}
+          </p>
+        ) : null}
         <button
           type="button"
           onClick={() => setOpen(true)}
-          title={
-            running
-              ? `Next location check in ${remainSec ?? 0}s. TrackSolid fetches every ${intervalSeconds}s. This check is 3 seconds after each fetch.`
-              : 'GPS polling is stopped'
-          }
-          aria-label={gpsClock ? `GPS ${gpsClock}` : 'GPS unavailable'}
+          title={deviceTitle || (running ? 'GPS polling' : 'GPS polling is stopped')}
+          aria-label={gpsClock ? `GPS ${gpsClock}` : 'No GPS reading for this device'}
           className="w-full rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
         >
           <span
@@ -231,7 +248,7 @@ export default function LocationServiceStatus({
             className="relative block h-1.5 overflow-hidden rounded-full bg-line"
           >
             <span
-              className={`absolute inset-y-0 left-0 rounded-full bg-brand ${draining ? 'transition-[width] duration-1000 ease-linear' : ''}`}
+              className={`absolute inset-y-0 left-0 rounded-full ${running ? 'bg-[#1f9d55]' : 'bg-[#f04438]'} ${draining ? 'transition-[width] duration-1000 ease-linear' : ''}`}
               style={{ width: `${fill * 100}%` }}
             />
           </span>
@@ -262,8 +279,8 @@ export default function LocationServiceStatus({
           </span>
         </button>
         <p className="mt-1 text-[11px] font-semibold tabular-nums leading-none text-[#1c2430]">{clockNow}</p>
-        <p className="mt-0.5 text-[11px] font-medium tabular-nums leading-none text-[#667085]" title={gpsStamp ?? undefined}>
-          ({gpsClock ?? 'no GPS'})
+        <p className="mt-0.5 text-[11px] font-medium tabular-nums leading-none text-[#667085]" title={deviceTitle || undefined}>
+          ({gpsLabel})
         </p>
       </div>
     ) : (
@@ -298,7 +315,7 @@ export default function LocationServiceStatus({
         </button>
       </div>
       <div className={variant === 'phone' ? 'flex flex-col gap-3 px-4 py-3' : 'mt-2 flex flex-col gap-2 text-sm text-zinc-700 dark:text-zinc-200'}>
-        <p className={variant === 'phone' ? 'text-sm text-[#475467]' : ''}>{reading(status, truckId)}</p>
+        <p className={variant === 'phone' ? 'text-sm text-[#475467]' : ''}>{reading(status)}</p>
         <p className={variant === 'phone' ? 'text-sm text-[#475467]' : 'text-xs text-zinc-500'}>
           {status?.lastPolltime ? `Last poll ${status.lastPolltime}` : 'No poll yet'}
           {variant === 'phone'
@@ -309,10 +326,9 @@ export default function LocationServiceStatus({
         </p>
         {variant === 'phone' && (
           <RowCard
-            title={truckId ? `This truck · ${truckId}` : 'This truck'}
+            title={status?.imei ? `This device · ${status.imei}` : 'This device'}
             row={status?.truck ?? null}
-            empty={truckId ? 'No location row for this truck.' : 'No truck is set on this login.'}
-            hideTimes
+            empty={status?.imei ? 'No location row for this IMEI.' : 'No IMEI is stored on this login.'}
           />
         )}
         <RowCard

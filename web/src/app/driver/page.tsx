@@ -26,6 +26,7 @@ export default function DriverLoginPage() {
         return;
       }
       const truckRego = data.user?.truckRego ?? null;
+      const imei = typeof data.user?.imei === 'string' ? data.user.imei.trim() : '';
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(
           GEODATA_USER_STORAGE_KEY,
@@ -35,6 +36,7 @@ export default function DriverLoginPage() {
             driverName: data.user?.driverName ?? data.user?.firstname ?? null,
             surname: data.user?.surname ?? null,
             ...(truckRego != null && { truckRego }),
+            ...(imei && { imei }),
           }),
         );
       }
@@ -51,12 +53,12 @@ export default function DriverLoginPage() {
     <div className="flex flex-1 flex-col px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(2.5rem,env(safe-area-inset-top))]">
       <p className="text-sm font-semibold uppercase tracking-[0.18em] text-[#1f9d55]">Driver</p>
       <h1 className="mt-2 text-3xl font-semibold tracking-tight text-[#1c2430]">Sign in</h1>
-      <p className="mt-2 text-base leading-snug text-[#667085]">Use your driver ID. This screen is for the phone.</p>
+      <p className="mt-2 text-base leading-snug text-[#667085]">Use your truck ID. This screen is for the phone.</p>
 
       <form onSubmit={handleSubmit} className="mt-8 flex flex-1 flex-col gap-4">
         <div>
           <label htmlFor="driver-id" className="mb-1.5 block text-sm font-medium text-[#344054]">
-            Driver ID
+            Truck ID
           </label>
           <input
             id="driver-id"
@@ -66,7 +68,7 @@ export default function DriverLoginPage() {
             required
             value={driverId}
             onChange={(e) => setDriverId(e.target.value)}
-            placeholder="Mike"
+            placeholder="LL01"
             className="h-14 w-full rounded-2xl border border-[#d0d5dd] bg-white px-4 text-lg text-[#1c2430] outline-none focus:border-[#1f9d55]"
           />
         </div>

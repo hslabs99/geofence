@@ -1,7 +1,5 @@
-import { execute, query } from '@/lib/db';
-import { ensureTblDriverJobsSchema } from '@/lib/ensure-tbl-driver-jobs-schema';
-import { ensureVworkJobFeedSchema } from '@/lib/ensure-vwork-job-feed-schema';
-import { normalizeVworkAccount } from '@/lib/vwork-api';
+import { query } from '@/lib/db';
+import { ensureDriverUserSchema } from '@/lib/ensure-driver-user';
 import type { DriverJob } from '@/lib/driver-jobs';
 
 export type TruckPlates = {
@@ -27,52 +25,32 @@ export function cleanPlate(value: unknown): string {
   return text;
 }
 
-/** Last plates a driver confirmed for this truck. Null when this truck has never been confirmed. */
-export async function platesForTruck(truckId: string | null | undefined): Promise<TruckPlates | null> {
+/**
+ * Registrations held for this truck ID. The truck login is the email or the first name.
+ * Empty when that truck has not been given a registration yet.
+ */
+export async function platesForTruckLogin(truckId: string | null | undefined): Promise<TruckPlates> {
   const id = truckId?.trim() ?? '';
-  if (!id) return null;
-  await ensureTblDriverJobsSchema();
+  if (!id) return { truckRego: '', trailerRego: '' };
+  await ensureDriverUserSchema();
   const rows = await query<{ truck_rego: string | null; trailer_rego: string | null }>(
     `SELECT truck_rego, trailer_rego
-     FROM tbl_truck_plates
-     WHERE lower(btrim(truck_id)) = lower(btrim($1))
+     FROM tbl_users
+     WHERE LOWER(btrim(COALESCE(user_type, ''))) = 'driver'
+       AND (
+         LOWER(btrim(email)) = LOWER(btrim($1))
+         OR LOWER(btrim(COALESCE(firstname, ''))) = LOWER(btrim($1))
+       )
+     ORDER BY CASE WHEN LOWER(btrim(email)) = LOWER(btrim($1)) THEN 0 ELSE 1 END, userid
      LIMIT 1`,
     [id],
   );
   const row = rows[0];
-  if (!row) return null;
+  if (!row) return { truckRego: '', trailerRego: '' };
   return { truckRego: cleanPlate(row.truck_rego), trailerRego: cleanPlate(row.trailer_rego) };
 }
 
-/** Plates to show before step 0. A remembered truck wins over the registration that arrived with this job. */
+/** Plates to show at step 0. They come from the truck record, not from the job or from VWork. */
 export async function platesToConfirm(job: DriverJob): Promise<TruckPlates> {
-  const remembered = await platesForTruck(job.truck_id);
-  if (remembered) return remembered;
-  const onJob = { truckRego: cleanPlate(job.truck_rego), trailerRego: cleanPlate(job.trailer_rego) };
-  if (onJob.truckRego || onJob.trailerRego) return onJob;
-  await ensureVworkJobFeedSchema();
-  const account = normalizeVworkAccount(job.vwork_account);
-  const feed = await query<{ truck_rego: string | null; trailer_rego: string | null }>(
-    `SELECT truck_rego, trailer_rego
-     FROM vwork_job_feed
-     WHERE job_id = $1
-       AND ($2::text IS NULL OR account = $2)
-     ORDER BY id DESC
-     LIMIT 1`,
-    [job.job_id, account],
-  );
-  const row = feed[0];
-  return { truckRego: cleanPlate(row?.truck_rego), trailerRego: cleanPlate(row?.trailer_rego) };
-}
-
-/** Remember the plates against the truck so the next job only asks the driver to confirm them. */
-export async function rememberTruckPlates(truckId: string | null | undefined, plates: TruckPlates): Promise<void> {
-  const id = truckId?.trim() ?? '';
-  if (!id) return;
-  await ensureTblDriverJobsSchema();
-  await execute(`DELETE FROM tbl_truck_plates WHERE lower(btrim(truck_id)) = lower(btrim($1))`, [id]);
-  await execute(
-    `INSERT INTO tbl_truck_plates (truck_id, truck_rego, trailer_rego) VALUES ($1, $2, $3)`,
-    [id, plates.truckRego, plates.trailerRego || null],
-  );
+  return platesForTruckLogin(job.truck_id);
 }

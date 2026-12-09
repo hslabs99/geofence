@@ -36,6 +36,7 @@ export async function POST(request: Request) {
     const settings = {
       pollIntervalSeconds: body.pollIntervalSeconds,
       lookbackDays: body.lookbackDays,
+      jobSeason: body.jobSeason,
     };
     if (action === 'start') {
       await startVworkApiPoll(settings);

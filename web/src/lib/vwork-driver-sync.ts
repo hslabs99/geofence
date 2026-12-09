@@ -3,8 +3,8 @@ import { execute, query } from '@/lib/db';
 import { ensureDriverUserSchema } from '@/lib/ensure-driver-user';
 import { listVworkUsers, readyVworkAccounts } from '@/lib/vwork-api';
 
-/** VWork driver IDs: digits, a hyphen, then letters. 01-HBD and 2026-Lee both pass. */
-const DRIVER_CODE = /^\d+-[A-Za-z]+$/;
+/** A truck name starts with a number, then a hyphen, then the rest of the name. 99-bon and 2569-mike pass. Mike Colwill, gordon, and indevin-manager do not. */
+const DRIVER_CODE = /^\d+-.+$/;
 const DEFAULT_PASSWORD = '123456';
 
 export type VworkDriverSyncResult = {
@@ -45,8 +45,8 @@ export async function syncVworkDrivers(): Promise<VworkDriverSyncResult> {
           continue;
         }
         await execute(
-          `INSERT INTO tbl_users (email, password, firstname, user_type)
-           VALUES ($1, $2, $3, 'Driver')`,
+          `INSERT INTO tbl_users (email, password, login_password, firstname, user_type)
+           VALUES ($1, $2, '123456', $3, 'Driver')`,
           [code, hashed, code],
         );
         known.add(key);

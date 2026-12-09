@@ -1,6 +1,7 @@
 import { execute, getClient, query } from '@/lib/db';
 import { checkVworkJobFeed } from '@/lib/vwork-job-feed';
 import { enqueueVworkFeedJobs, type VworkFeedQueueResult } from '@/lib/vwork-feed-queue';
+import { publishVworkFeedJobs, type VworkHarvestResult } from '@/lib/vwork-harvest-jobs';
 import { vworkAccountStatus, vworkApiConfigured, vworkApiKeyState, type VworkAccountStatus } from '@/lib/vwork-api';
 import type { VworkFeedAccountResult } from '@/lib/vwork-job-feed';
 
@@ -10,11 +11,13 @@ const SETTINGS_TYPE = 'VworkApiPoll';
 export type VworkApiSettings = {
   pollIntervalSeconds: number;
   lookbackDays: number;
+  jobSeason: number;
 };
 
 const DEFAULT_SETTINGS: VworkApiSettings = {
   pollIntervalSeconds: 60,
   lookbackDays: 2,
+  jobSeason: 2027,
 };
 
 type PollState = {
@@ -46,6 +49,7 @@ function normalizeSettings(input?: Partial<VworkApiSettings> | null): VworkApiSe
   return {
     pollIntervalSeconds: clampInt(input?.pollIntervalSeconds, 30, 3600, DEFAULT_SETTINGS.pollIntervalSeconds),
     lookbackDays: clampInt(input?.lookbackDays, 1, 30, DEFAULT_SETTINGS.lookbackDays),
+    jobSeason: clampInt(input?.jobSeason, 2000, 2100, DEFAULT_SETTINGS.jobSeason),
   };
 }
 
@@ -88,13 +92,14 @@ async function readSettings(): Promise<VworkApiSettings> {
   const rows = await query<{ settingname: string; settingvalue: string | null }>(
     `SELECT settingname, settingvalue
      FROM tbl_settings
-     WHERE type = $1 AND settingname IN ('pollIntervalSeconds', 'lookbackDays')`,
+     WHERE type = $1 AND settingname IN ('pollIntervalSeconds', 'lookbackDays', 'jobSeason')`,
     [SETTINGS_TYPE],
   );
   const found: Partial<VworkApiSettings> = {};
   for (const row of rows) {
     if (row.settingname === 'pollIntervalSeconds') found.pollIntervalSeconds = Number(row.settingvalue);
     if (row.settingname === 'lookbackDays') found.lookbackDays = Number(row.settingvalue);
+    if (row.settingname === 'jobSeason') found.jobSeason = Number(row.settingvalue);
   }
   return normalizeSettings({ ...DEFAULT_SETTINGS, ...found });
 }
@@ -135,6 +140,7 @@ function summaryText(input: {
   configured: boolean;
   accounts: VworkFeedAccountResult[];
   queue: VworkFeedQueueResult;
+  harvest: VworkHarvestResult;
 }): string {
   const waiting = vworkAccountStatus()
     .filter((account) => account.state !== 'ready' || account.sharesKeyWith)
@@ -150,7 +156,9 @@ function summaryText(input: {
   );
   const live = input.configured || waiting.length > 0 ? [...pulled, ...waiting].join('. ') : 'No VWork API key is ready';
   const more = input.queue.remaining > 0 ? `, ${input.queue.remaining} still waiting` : '';
-  return `${live}. Queued ${input.queue.queued}, skipped ${input.queue.skippedClosed} closed${more}.`;
+  const harvested =
+    input.harvest.inserted > 0 ? ` Wrote ${input.harvest.inserted} into vWork jobs as season ${input.harvest.season}.` : '';
+  return `${live}. Queued ${input.queue.queued}, skipped ${input.queue.skippedClosed} closed${more}.${harvested}`;
 }
 
 let flight: Promise<{ summary: string; queued: number; error: string | null }> | null = null;
@@ -179,8 +187,9 @@ async function pollVworkApiInner(): Promise<{ summary: string; queued: number; e
   try {
     const configured = vworkApiConfigured();
     const feedAccounts: VworkFeedAccountResult[] = configured ? (await checkVworkJobFeed(s.settings.lookbackDays)).accounts : [];
+    const harvest = await publishVworkFeedJobs();
     const queue = await enqueueVworkFeedJobs();
-    const summary = summaryText({ configured, accounts: feedAccounts, queue });
+    const summary = summaryText({ configured, accounts: feedAccounts, queue, harvest });
     const accountErrors = feedAccounts.filter((account) => account.error);
     s.lastSummary = summary;
     s.lastError =
@@ -195,6 +204,9 @@ async function pollVworkApiInner(): Promise<{ summary: string; queued: number; e
       fetched: feedAccounts.reduce((sum, account) => sum + account.fetched, 0),
       inserted: feedAccounts.reduce((sum, account) => sum + account.inserted, 0),
       accountResults: feedAccounts,
+      season: harvest.season,
+      vworkJobsInserted: harvest.inserted,
+      customFieldsUpdated: harvest.fieldsUpdated,
       queued: queue.queued,
       skippedClosed: queue.skippedClosed,
       remaining: queue.remaining,

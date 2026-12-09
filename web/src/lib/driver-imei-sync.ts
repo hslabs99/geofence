@@ -1,6 +1,8 @@
 import { execute, query } from '@/lib/db';
+import { ensureCurrentLocationsSchema } from '@/lib/ensure-current-locations-schema';
 import { ensureDriverUserSchema } from '@/lib/ensure-driver-user';
 import { ensureTblDevicesSchema } from '@/lib/ensure-tbl-devices-schema';
+import { ensureTblDriverJobsSchema } from '@/lib/ensure-tbl-driver-jobs-schema';
 import { ensureVworkFenceIssueSchema } from '@/lib/ensure-vwork-fence-issue-schema';
 import { getAccessToken, listDevices } from '@/lib/tracksolid';
 
@@ -15,7 +17,26 @@ export type DriverLookupRow = {
   userType: string;
   customer: string | null;
   truckRego: string | null;
+  trailerRego: string | null;
   imei: string | null;
+  /** The sign-in password, kept so staff can read it to the driver. */
+  password: string | null;
+  /** New Zealand wall clock of the latest successful truck login. Null until they sign in. */
+  lastLogin: string | null;
+  /** Jobs for this truck that have not finished. */
+  queued: number;
+  /** Jobs this truck has finished. */
+  finished: number;
+  /** Finished on the current New Zealand day. */
+  finishedToday: number;
+  /** Finished on the previous New Zealand day. */
+  finishedYesterday: number;
+  /** Finished in the last 7 New Zealand days, including today. */
+  finished7: number;
+  /** Finished in the last 30 New Zealand days, including today. */
+  finished30: number;
+  /** Latest charge from the fleet location check. Null until a reading is stored. */
+  battery: string | null;
 };
 
 export type FillDriverImeiResult = {
@@ -31,9 +52,92 @@ function tracksolidEndpoint(): string {
   return 'hk';
 }
 
+function countOf(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * Jobs for one truck. The match is the same one the phone uses: truck ID on the job,
+ * or the driver name stored on the job. Finished means step 5 has a clock.
+ * Today and the windows use the New Zealand calendar. The stored step clock is not shifted.
+ * Seven and thirty days include today.
+ */
+const DRIVER_JOB_COUNTS = `
+LEFT JOIN LATERAL (
+  SELECT
+    COUNT(*) FILTER (WHERE j.step_5_click IS NULL)::int AS queued,
+    COUNT(*) FILTER (WHERE j.step_5_click IS NOT NULL)::int AS finished,
+    COUNT(*) FILTER (WHERE j.step_5_click IS NOT NULL AND j.step_5_click::date = nz.today)::int AS finished_today,
+    COUNT(*) FILTER (WHERE j.step_5_click IS NOT NULL AND j.step_5_click::date = nz.today - 1)::int AS finished_yesterday,
+    COUNT(*) FILTER (WHERE j.step_5_click IS NOT NULL AND j.step_5_click::date >= nz.today - 6)::int AS finished_7,
+    COUNT(*) FILTER (WHERE j.step_5_click IS NOT NULL AND j.step_5_click::date >= nz.today - 29)::int AS finished_30
+  FROM tbl_driver_jobs j
+  CROSS JOIN (
+    SELECT (timezone('Pacific/Auckland', clock_timestamp()))::date AS today
+  ) nz
+  WHERE (
+      nullif(lower(btrim(coalesce(j.truck_id, ''))), '') IS NOT NULL
+      AND lower(btrim(j.truck_id)) = ANY (ARRAY[
+        nullif(lower(btrim(u.email)), ''),
+        nullif(lower(btrim(coalesce(u.firstname, ''))), '')
+      ]::text[])
+    )
+    OR (
+      nullif(lower(btrim(coalesce(j.driver, ''))), '') IS NOT NULL
+      AND lower(btrim(j.driver)) = ANY (ARRAY[
+        nullif(lower(btrim(coalesce(u.firstname, ''))), ''),
+        nullif(lower(btrim(concat_ws(' ',
+          nullif(btrim(coalesce(u.firstname, '')), ''),
+          nullif(btrim(coalesce(u.surname, '')), '')
+        ))), ''),
+        nullif(lower(btrim(u.email)), ''),
+        CASE
+          WHEN nullif(btrim(coalesce(u.email, '')), '') IS NOT NULL
+           AND nullif(btrim(concat_ws(' ',
+             nullif(btrim(coalesce(u.firstname, '')), ''),
+             nullif(btrim(coalesce(u.surname, '')), '')
+           )), '') IS NOT NULL
+          THEN lower(btrim(concat_ws(' ',
+            nullif(btrim(coalesce(u.firstname, '')), ''),
+            nullif(btrim(coalesce(u.surname, '')), '')
+          ))) || ' (' || lower(btrim(u.email)) || ')'
+          ELSE NULL
+        END,
+        CASE
+          WHEN nullif(btrim(coalesce(u.firstname, '')), '') IS NOT NULL
+           AND nullif(btrim(coalesce(u.email, '')), '') IS NOT NULL
+           AND lower(btrim(u.firstname)) IS DISTINCT FROM lower(btrim(concat_ws(' ',
+             nullif(btrim(coalesce(u.firstname, '')), ''),
+             nullif(btrim(coalesce(u.surname, '')), '')
+           )))
+          THEN lower(btrim(u.firstname)) || ' (' || lower(btrim(u.email)) || ')'
+          ELSE NULL
+        END
+      ]::text[])
+    )
+) job_counts ON true
+LEFT JOIN LATERAL (
+  SELECT NULLIF(btrim(c.battery), '') AS battery
+  FROM tbl_current_locations c
+  WHERE (
+      (NULLIF(btrim(u.imei), '') IS NOT NULL AND btrim(c.imei) = btrim(u.imei))
+      OR lower(btrim(c.truck_id)) = lower(btrim(u.email))
+      OR (
+        NULLIF(btrim(coalesce(u.firstname, '')), '') IS NOT NULL
+        AND lower(btrim(c.truck_id)) = lower(btrim(u.firstname))
+      )
+    )
+  ORDER BY c.gpstime_nz DESC NULLS LAST, c.id DESC
+  LIMIT 1
+) loc ON true
+`;
+
 /** Drivers only, with the TrackSolid IMEI stored against that driver ID. */
 export async function listDriverLookups(): Promise<{ rows: DriverLookupRow[]; missing: number }> {
   await ensureDriverUserSchema();
+  await ensureTblDriverJobsSchema();
+  await ensureCurrentLocationsSchema();
   const rows = await query<{
     userid: string;
     email: string | null;
@@ -43,13 +147,34 @@ export async function listDriverLookups(): Promise<{ rows: DriverLookupRow[]; mi
     user_type: string | null;
     customer: string | null;
     truck_rego: string | null;
+    trailer_rego: string | null;
     imei: string | null;
+    login_password: string | null;
+    last_login: string | null;
+    queued: number | string | null;
+    finished: number | string | null;
+    finished_today: number | string | null;
+    finished_yesterday: number | string | null;
+    finished_7: number | string | null;
+    finished_30: number | string | null;
+    battery: string | null;
   }>(
-    `SELECT userid::text AS userid, email, firstname, surname, phone, user_type, customer, truck_rego,
-            NULLIF(btrim(imei), '') AS imei
-     FROM tbl_users
-     WHERE LOWER(btrim(COALESCE(user_type, ''))) = 'driver'
-     ORDER BY LOWER(btrim(email)), userid`,
+    `SELECT u.userid::text AS userid, u.email, u.firstname, u.surname, u.phone, u.user_type, u.customer,
+            u.truck_rego, u.trailer_rego,
+            NULLIF(btrim(u.imei), '') AS imei,
+            NULLIF(btrim(u.login_password), '') AS login_password,
+            to_char(u.last_login, 'YYYY-MM-DD HH24:MI:SS') AS last_login,
+            COALESCE(job_counts.queued, 0) AS queued,
+            COALESCE(job_counts.finished, 0) AS finished,
+            COALESCE(job_counts.finished_today, 0) AS finished_today,
+            COALESCE(job_counts.finished_yesterday, 0) AS finished_yesterday,
+            COALESCE(job_counts.finished_7, 0) AS finished_7,
+            COALESCE(job_counts.finished_30, 0) AS finished_30,
+            loc.battery
+     FROM tbl_users u
+     ${DRIVER_JOB_COUNTS}
+     WHERE LOWER(btrim(COALESCE(u.user_type, ''))) = 'driver'
+     ORDER BY LOWER(btrim(u.email)), u.userid`,
   );
   const mapped = rows.map((row) => ({
     userid: row.userid,
@@ -60,7 +185,17 @@ export async function listDriverLookups(): Promise<{ rows: DriverLookupRow[]; mi
     userType: 'Driver',
     customer: row.customer?.trim() || null,
     truckRego: row.truck_rego?.trim() || null,
+    trailerRego: row.trailer_rego?.trim() || null,
     imei: row.imei?.trim() || null,
+    password: row.login_password?.trim() || null,
+    lastLogin: row.last_login?.trim() || null,
+    queued: countOf(row.queued),
+    finished: countOf(row.finished),
+    finishedToday: countOf(row.finished_today),
+    finishedYesterday: countOf(row.finished_yesterday),
+    finished7: countOf(row.finished_7),
+    finished30: countOf(row.finished_30),
+    battery: row.battery?.trim() || null,
   }));
   return { rows: mapped, missing: mapped.filter((row) => !row.imei).length };
 }

@@ -41,7 +41,7 @@ export type DriverJob = {
   step_1_away_meters: number | null;
   truck_rego: string | null;
   trailer_rego: string | null;
-  /** Name typed at step 0. Blank on the next job; plates are remembered on the truck. */
+  /** Name typed at step 0. The truck keeps its registrations; the next job asks for a name again. */
   confirmed_driver: string | null;
   step_2_click: string | null;
   step_3_click: string | null;
@@ -94,6 +94,10 @@ export type DriverJob = {
   has_weighbridge_photo: boolean | null;
   /** Driver who has this job open. Empty once they close it or end it. */
   opened_by: string | null;
+  /** VWork custom fields that are not their own columns. JSON object of name to value. */
+  custom_fields: string | null;
+  /** Names switched on for this template in driver app settings. Attached by the job APIs. */
+  customFieldNames?: string[];
 };
 
 export const DRIVER_JOB_COLUMNS = `
@@ -151,7 +155,8 @@ export const DRIVER_JOB_COLUMNS = `
   contains_mog,
   weighbridge_weight,
   (weighbridge_photo IS NOT NULL) AS has_weighbridge_photo,
-  opened_by
+  opened_by,
+  custom_fields
 `;
 
 /** The driver key stored in opened_by. Email when the sign-in has one. */

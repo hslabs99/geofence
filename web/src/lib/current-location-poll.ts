@@ -1,6 +1,7 @@
 import { execute, getClient, query } from '@/lib/db';
 import { ensureCurrentLocationsSchema, fillCurrentLocationGpsTimeNz } from '@/lib/ensure-current-locations-schema';
 import { ensureDriverUserSchema } from '@/lib/ensure-driver-user';
+import { ensureTblDevicesSchema } from '@/lib/ensure-tbl-devices-schema';
 import { getStepsPlusSettings } from '@/lib/gps-fence-settings';
 import {
   clearTokenCache,
@@ -436,19 +437,29 @@ async function writeLog(stage: string, details: Record<string, unknown>): Promis
  * The GPS time did not move, so no new row is written. The fetch clock on the
  * latest row is moved to this poll so the driver app can see we just checked.
  */
-async function stampFetchedTime(truckIds: string[], polltime: string): Promise<void> {
-  const keys = [...new Set(truckIds.map((id) => id.trim().toLowerCase()).filter(Boolean))];
-  if (keys.length === 0) return;
+async function stampFetchedTime(rows: { truckId: string; battery: string | null }[], polltime: string): Promise<void> {
+  const truckIds: string[] = [];
+  const batteries: string[] = [];
+  for (const row of rows) {
+    const truckId = row.truckId.trim();
+    if (!truckId) continue;
+    truckIds.push(truckId);
+    batteries.push(row.battery ?? '');
+  }
+  if (truckIds.length === 0) return;
   await execute(
     `UPDATE tbl_current_locations AS loc
-     SET polltime = $1
-     WHERE loc.id IN (
-       SELECT DISTINCT ON (lower(btrim(truck_id))) id
-       FROM tbl_current_locations
-       WHERE lower(btrim(truck_id)) = ANY($2::text[])
-       ORDER BY lower(btrim(truck_id)), id DESC
-     )`,
-    [polltime, keys],
+     SET polltime = $3,
+         battery = COALESCE(NULLIF(src.battery, ''), loc.battery)
+     FROM (
+       SELECT DISTINCT ON (lower(btrim(c.truck_id))) c.id, incoming.battery
+       FROM tbl_current_locations c
+       JOIN unnest($1::text[], $2::text[]) AS incoming(truck_key, battery)
+         ON lower(btrim(c.truck_id)) = lower(btrim(incoming.truck_key))
+       ORDER BY lower(btrim(c.truck_id)), c.id DESC
+     ) src
+     WHERE loc.id = src.id`,
+    [truckIds, batteries, polltime],
   );
 }
 
@@ -570,7 +581,7 @@ export async function pollCurrentLocationsOnce(): Promise<{ inserted: number; su
 
     let inserted = 0;
     let skipped = 0;
-    const unchangedTrucks: string[] = [];
+    const unchangedTrucks: { truckId: string; battery: string | null }[] = [];
     const pending: {
       truckId: string;
       imei: string | null;
@@ -580,13 +591,14 @@ export async function pollCurrentLocationsOnce(): Promise<{ inserted: number; su
       lat: number | null;
       lng: number | null;
       group: string | null;
+      battery: string | null;
     }[] = [];
     for (const fix of fixes) {
       const truckId = (fix.deviceName || nameByImei.get(fix.imei) || fix.imei).trim() || fix.imei;
       const previous = storedGps.get(truckId.toLowerCase());
       if (storedGps.has(truckId.toLowerCase()) && !gpsTimeIsNewer(fix.gpsTime, previous)) {
         skipped += 1;
-        unchangedTrucks.push(truckId);
+        unchangedTrucks.push({ truckId, battery: fix.battery });
         continue;
       }
       pending.push({
@@ -598,6 +610,7 @@ export async function pollCurrentLocationsOnce(): Promise<{ inserted: number; su
         lat: fix.lat,
         lng: fix.lng,
         group: groupByImei.get(fix.imei) ?? null,
+        battery: fix.battery,
       });
     }
 
@@ -628,9 +641,9 @@ export async function pollCurrentLocationsOnce(): Promise<{ inserted: number; su
       const fencename = fenceLookupOk ? fenceOrOutside(match?.fencename) : null;
       const softfencename = fenceLookupOk ? fenceOrOutside(match?.softfencename) : null;
       await execute(
-        `INSERT INTO tbl_current_locations (truck_id, imei, location, gpstime, polltime, coordinates, fencename, softfencename)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-        [row.truckId, row.imei, row.location, row.gpsTime, polltime, row.coordinates, fencename, softfencename],
+        `INSERT INTO tbl_current_locations (truck_id, imei, location, gpstime, polltime, coordinates, fencename, softfencename, battery)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [row.truckId, row.imei, row.location, row.gpsTime, polltime, row.coordinates, fencename, softfencename, row.battery],
       );
       inserted += 1;
       storedGps.set(row.truckId.toLowerCase(), row.gpsTime);
@@ -825,6 +838,79 @@ const LOCATION_ROW_SQL = `SELECT id, truck_id, imei, location, to_char(gpstime_n
 
 const STORED_COORDINATES = '^-?[0-9]+(\\.[0-9]+)?,-?[0-9]+(\\.[0-9]+)?$';
 
+export type TruckFix = {
+  truckId: string | null;
+  gpsTime: string | null;
+  gpsTimeNz: string | null;
+  polltime: string | null;
+  location: string | null;
+  coordinates: string | null;
+  fence: string | null;
+  battery: string | null;
+};
+
+/** Newest stored GPS fix for a driver truck, matched by IMEI or by the truck ID on the location row. */
+export async function latestFixForDriver(userid: string): Promise<{ truckId: string; fix: TruckFix | null }> {
+  await ensureDriverUserSchema();
+  await ensureCurrentLocationsSchema();
+  await fillCurrentLocationGpsTimeNz();
+  const id = userid.trim();
+  const trucks = await query<{ email: string | null; firstname: string | null; imei: string | null }>(
+    `SELECT NULLIF(btrim(email), '') AS email,
+            NULLIF(btrim(firstname), '') AS firstname,
+            NULLIF(btrim(imei), '') AS imei
+     FROM tbl_users
+     WHERE userid::text = $1
+       AND LOWER(btrim(COALESCE(user_type, ''))) = 'driver'`,
+    [id],
+  );
+  const truck = trucks[0];
+  if (!truck) throw new Error('Truck not found');
+  const imei = truck.imei?.trim() ?? '';
+  const email = truck.email?.trim() ?? '';
+  const first = truck.firstname?.trim() ?? '';
+  const rows = await query<{
+    truck_id: string | null;
+    gpstime: string | null;
+    gpstime_nz: string | null;
+    polltime: string | null;
+    location: string | null;
+    coordinates: string | null;
+    fencename: string | null;
+    battery: string | null;
+  }>(
+    `SELECT truck_id, gpstime, to_char(gpstime_nz, 'YYYY-MM-DD HH24:MI:SS') AS gpstime_nz, polltime, location, coordinates, fencename,
+            NULLIF(btrim(battery), '') AS battery
+     FROM tbl_current_locations
+     WHERE (
+         ($1 <> '' AND btrim(imei) = $1)
+         OR ($2 <> '' AND lower(btrim(truck_id)) = lower($2))
+         OR ($3 <> '' AND lower(btrim(truck_id)) = lower($3))
+       )
+     ORDER BY gpstime_nz DESC NULLS LAST, id DESC
+     LIMIT 1`,
+    [imei, email, first],
+  );
+  const row = rows[0];
+  const coordinates = row?.coordinates?.trim() ?? '';
+  const point = /^-?[0-9]+(?:\.[0-9]+)?,-?[0-9]+(?:\.[0-9]+)?$/.test(coordinates) ? coordinates : null;
+  return {
+    truckId: email,
+    fix: row
+      ? {
+          truckId: row.truck_id?.trim() || null,
+          gpsTime: row.gpstime?.trim() || null,
+          gpsTimeNz: row.gpstime_nz?.trim() || null,
+          polltime: row.polltime?.trim() || null,
+          location: row.location?.trim() || null,
+          coordinates: point,
+          fence: row.fencename?.trim() || null,
+          battery: row.battery?.trim() || null,
+        }
+      : null,
+  };
+}
+
 /**
  * Newest stored GPS fix for one IMEI, or for a truck when the job has no IMEI.
  * This ignores job start and end, so staff can see where the truck is before a job starts.
@@ -856,102 +942,238 @@ export async function latestStoredCoordinates(input: { imei?: string | null; tru
 export const DRIVER_GPS_FRESH_SECONDS = 60;
 
 export type DriverGpsFreshness = {
+  /** A location row is stored for the truck login's IMEI. */
   found: boolean;
   fresh: boolean;
   ageSeconds: number | null;
+  /** Raw GPS time from the device, verbatim. */
+  gpstime: string | null;
   gpstimeNz: string | null;
+  polltime: string | null;
+  /** Device name on the location row. */
   truckId: string | null;
   location: string | null;
+  coordinates: string | null;
+  fence: string | null;
+  softFence: string | null;
+  battery: string | null;
+  /** IMEI stored on the truck login. */
+  imei: string | null;
+  /** IMEI on the location row, when one was found for this login. */
+  rowImei: string | null;
+  /** TrackSolid device name for the login IMEI. */
+  deviceName: string | null;
+  driverName: string | null;
+  email: string | null;
+  truckRego: string | null;
+  id: number | null;
+  /** Plain account of whether this login IMEI fetched a reading. */
+  note: string;
 };
 
+type DeviceFixRow = {
+  id: number;
+  truck_id: string | null;
+  imei: string | null;
+  location: string | null;
+  coordinates: string | null;
+  fencename: string | null;
+  softfencename: string | null;
+  battery: string | null;
+  gpstime: string | null;
+  gpstime_nz: string | null;
+  polltime: string | null;
+  age_seconds: number | null;
+};
+
+function blankDeviceStatus(): DriverGpsFreshness {
+  return {
+    found: false,
+    fresh: false,
+    ageSeconds: null,
+    gpstime: null,
+    gpstimeNz: null,
+    polltime: null,
+    truckId: null,
+    location: null,
+    coordinates: null,
+    fence: null,
+    softFence: null,
+    battery: null,
+    imei: null,
+    rowImei: null,
+    deviceName: null,
+    driverName: null,
+    email: null,
+    truckRego: null,
+    id: null,
+    note: 'This sign-in has no truck to check.',
+  };
+}
+
 /**
- * Newest stored GPS fix for the signed-in driver.
- * Matches the driver's IMEI, truck plate, email, or first name against the location rows.
- * Age is seconds from that GPS clock to the current New Zealand wall clock. Nothing is stored.
+ * Stored reading for the signed-in truck, fetched by the IMEI on that login.
+ * A truck name or plate is not treated as the device. Age uses the NZ clock already stored on the row.
  */
 export async function driverGpsFreshness(input: {
   email?: string | null;
   driverName?: string | null;
   truckRego?: string | null;
 }): Promise<DriverGpsFreshness> {
-  const empty: DriverGpsFreshness = {
-    found: false,
-    fresh: false,
-    ageSeconds: null,
-    gpstimeNz: null,
-    truckId: null,
-    location: null,
-  };
+  const status = blankDeviceStatus();
   await ensureDriverUserSchema();
   await ensureCurrentLocationsSchema();
   await fillCurrentLocationGpsTimeNz();
 
-  let email = input.email?.trim().toLowerCase() ?? '';
+  const email = input.email?.trim().toLowerCase() ?? '';
   const name = input.driverName?.trim().toLowerCase() ?? '';
   const truckHint = input.truckRego?.trim() ?? '';
-  const keys = [email, name].filter(Boolean);
-  let imei = '';
-  let truck = truckHint;
-  let first = name;
-  if (keys.length > 0) {
-    const users = await query<{ imei: string | null; truck_rego: string | null; firstname: string | null; email: string | null }>(
-      `SELECT NULLIF(btrim(imei), '') AS imei,
-              NULLIF(btrim(truck_rego), '') AS truck_rego,
-              NULLIF(btrim(firstname), '') AS firstname,
-              NULLIF(btrim(email), '') AS email
-       FROM tbl_users
-       WHERE LOWER(btrim(COALESCE(user_type, ''))) = 'driver'
-         AND (
-           LOWER(btrim(email)) = ANY($1::text[])
-           OR LOWER(btrim(COALESCE(firstname, ''))) = ANY($1::text[])
-         )
-       LIMIT 1`,
-      [keys],
-    );
-    const user = users[0];
-    if (user) {
-      imei = user.imei?.trim() ?? '';
-      truck = user.truck_rego?.trim() || truck;
-      first = user.firstname?.trim().toLowerCase() || first;
-      if (!email) email = user.email?.trim().toLowerCase() ?? '';
+  if (!email && !name && !truckHint) return status;
+
+  const users = await query<{
+    imei: string | null;
+    truck_rego: string | null;
+    firstname: string | null;
+    surname: string | null;
+    email: string | null;
+  }>(
+    `SELECT NULLIF(btrim(imei), '') AS imei,
+            NULLIF(btrim(truck_rego), '') AS truck_rego,
+            NULLIF(btrim(firstname), '') AS firstname,
+            NULLIF(btrim(surname), '') AS surname,
+            NULLIF(btrim(email), '') AS email
+     FROM tbl_users
+     WHERE LOWER(btrim(COALESCE(user_type, ''))) = 'driver'
+       AND (
+         ($1 <> '' AND lower(btrim(email)) = $1)
+         OR ($2 <> '' AND lower(btrim(COALESCE(firstname, ''))) = $2)
+         OR ($3 <> '' AND lower(btrim(email)) = lower($3))
+         OR ($3 <> '' AND lower(btrim(COALESCE(firstname, ''))) = lower($3))
+       )
+     ORDER BY CASE
+                WHEN $1 <> '' AND lower(btrim(email)) = $1 THEN 0
+                WHEN $3 <> '' AND lower(btrim(email)) = lower($3) THEN 1
+                ELSE 2
+              END,
+              userid
+     LIMIT 1`,
+    [email, name, truckHint],
+  );
+  const user = users[0];
+  if (!user) {
+    status.note = 'This sign-in does not match a truck login.';
+    return status;
+  }
+
+  const imei = user.imei?.trim() ?? '';
+  const driverEmail = user.email?.trim() ?? '';
+  const first = user.firstname?.trim() ?? '';
+  const surname = user.surname?.trim() ?? '';
+  const driverName = [first, surname].filter(Boolean).join(' ') || first || driverEmail;
+  status.imei = imei || null;
+  status.driverName = driverName || null;
+  status.email = driverEmail || null;
+  status.truckRego = user.truck_rego?.trim() || truckHint || null;
+
+  let deviceName: string | null = null;
+  if (imei) {
+    try {
+      await ensureTblDevicesSchema();
+      const devices = await query<{ device_name: string | null }>(
+        `SELECT NULLIF(btrim(device_name), '') AS device_name
+         FROM tbl_devices
+         WHERE btrim(imei) = $1
+         ORDER BY device_name
+         LIMIT 1`,
+        [imei],
+      );
+      deviceName = devices[0]?.device_name?.trim() || null;
+    } catch {
+      deviceName = null;
     }
   }
-  if (!imei && !truck && !email && !first) return empty;
+  status.deviceName = deviceName;
 
-  const rows = await query<{
-    truck_id: string | null;
-    location: string | null;
-    gpstime_nz: string | null;
-    age_seconds: number | null;
-  }>(
-    `SELECT truck_id,
-            location,
-            to_char(gpstime_nz, 'YYYY-MM-DD HH24:MI:SS') AS gpstime_nz,
-            FLOOR(EXTRACT(EPOCH FROM (timezone('Pacific/Auckland', clock_timestamp()) - gpstime_nz)))::int AS age_seconds
-     FROM tbl_current_locations
-     WHERE gpstime_nz IS NOT NULL
-       AND (
-         ($1 <> '' AND btrim(imei) = $1)
-         OR ($2 <> '' AND lower(btrim(truck_id)) = lower($2))
-         OR ($3 <> '' AND lower(btrim(truck_id)) = lower($3))
-         OR ($4 <> '' AND lower(btrim(truck_id)) = lower($4))
-       )
-     ORDER BY gpstime_nz DESC, id DESC
-     LIMIT 1`,
-    [imei, truck, email, first],
-  );
+  const rows = imei
+    ? await query<DeviceFixRow>(
+        `SELECT id,
+                truck_id,
+                NULLIF(btrim(imei), '') AS imei,
+                location,
+                coordinates,
+                fencename,
+                softfencename,
+                NULLIF(btrim(battery), '') AS battery,
+                NULLIF(btrim(gpstime), '') AS gpstime,
+                polltime,
+                to_char(gpstime_nz, 'YYYY-MM-DD HH24:MI:SS') AS gpstime_nz,
+                CASE
+                  WHEN gpstime_nz IS NULL THEN NULL
+                  ELSE FLOOR(EXTRACT(EPOCH FROM (timezone('Pacific/Auckland', clock_timestamp()) - gpstime_nz)))::int
+                END AS age_seconds
+         FROM tbl_current_locations
+         WHERE btrim(imei) = $1
+         ORDER BY id DESC
+         LIMIT 1`,
+        [imei],
+      )
+    : [];
   const row = rows[0];
-  const stamp = row?.gpstime_nz?.trim() ?? '';
-  if (!row || !stamp || row.age_seconds == null || !Number.isFinite(Number(row.age_seconds))) return empty;
-  const ageSeconds = Number(row.age_seconds);
-  return {
-    found: true,
-    fresh: ageSeconds <= DRIVER_GPS_FRESH_SECONDS,
-    ageSeconds,
-    gpstimeNz: stamp,
-    truckId: row.truck_id?.trim() || null,
-    location: row.location?.trim() || null,
-  };
+  if (row) {
+    const age = row.age_seconds == null || !Number.isFinite(Number(row.age_seconds)) ? null : Number(row.age_seconds);
+    const battery = row.battery?.trim() || null;
+    status.found = true;
+    status.fresh = age != null && age <= DRIVER_GPS_FRESH_SECONDS;
+    status.ageSeconds = age;
+    status.gpstime = row.gpstime?.trim() || null;
+    status.gpstimeNz = row.gpstime_nz?.trim() || null;
+    status.polltime = row.polltime?.trim() || null;
+    status.truckId = row.truck_id?.trim() || null;
+    status.location = row.location?.trim() || null;
+    status.coordinates = row.coordinates?.trim() || null;
+    status.fence = row.fencename?.trim() || null;
+    status.softFence = row.softfencename?.trim() || null;
+    status.battery = battery;
+    status.rowImei = row.imei?.trim() || imei;
+    status.id = Number(row.id);
+    const batteryBit = battery ? ` Battery ${battery}.` : ' No battery figure is stored on that reading.';
+    status.note = status.fresh
+      ? `IMEI ${imei} is returning a current reading.${batteryBit}`
+      : age == null
+        ? `IMEI ${imei} has a stored reading. Its GPS clock has no New Zealand time yet, so age is unknown.${batteryBit}`
+        : `IMEI ${imei} has a stored reading. The last GPS time is older than one minute.${batteryBit}`;
+    return status;
+  }
+
+  const nameKeys = [driverEmail, first, user.truck_rego?.trim() ?? '', truckHint, deviceName ?? '']
+    .map((value) => value.trim().toLowerCase())
+    .filter((value, index, all) => value !== '' && all.indexOf(value) === index);
+  const others =
+    nameKeys.length > 0
+      ? await query<{ truck_id: string | null; imei: string | null }>(
+          `SELECT truck_id, NULLIF(btrim(imei), '') AS imei
+           FROM tbl_current_locations
+           WHERE lower(btrim(truck_id)) = ANY($1::text[])
+           ORDER BY id DESC
+           LIMIT 1`,
+          [nameKeys],
+        )
+      : [];
+  const other = others[0];
+  const otherTruck = other?.truck_id?.trim() || '';
+  const otherImei = other?.imei?.trim() || '';
+  if (!imei && otherTruck) {
+    status.note = `This truck login has no IMEI. A location is stored for ${otherTruck}${otherImei ? `, IMEI ${otherImei}` : ', with a blank IMEI'}.`;
+  } else if (!imei) {
+    status.note = 'This truck login has no IMEI, so there is no device to read.';
+  } else if (otherTruck && otherImei && otherImei !== imei) {
+    status.note = `Login IMEI ${imei} has no stored location. ${otherTruck} has a reading under IMEI ${otherImei}.`;
+  } else if (otherTruck) {
+    status.note = `Login IMEI ${imei} has no stored location. ${otherTruck} has a reading with a blank IMEI.`;
+  } else {
+    status.note = `Login IMEI ${imei} has no stored location row.`;
+  }
+  return status;
 }
 
 /** Newest row overall, and the newest row for one truck when a truck id is given. */

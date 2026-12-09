@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { GEODATA_USER_STORAGE_KEY } from '@/contexts/ViewModeContext';
-import { DRIVER_GPS_GATE_KEY } from '@/components/driver/driver-nav';
+import { DRIVER_GPS_GATE_KEY, useDriverNav } from '@/components/driver/driver-nav';
 
 type ServiceRow = { name: string; running: boolean };
 
@@ -15,9 +15,21 @@ type GpsResult = {
   found: boolean;
   fresh: boolean;
   ageSeconds: number | null;
+  gpstime: string | null;
   gpstimeNz: string | null;
+  polltime: string | null;
   truckId: string | null;
   location: string | null;
+  coordinates: string | null;
+  fence: string | null;
+  softFence: string | null;
+  battery: string | null;
+  imei: string | null;
+  deviceName: string | null;
+  driverName: string | null;
+  email: string | null;
+  truckRego: string | null;
+  note: string | null;
 };
 
 type DriverSession = { email: string; name: string; truck: string };
@@ -86,9 +98,22 @@ function gpsClock(stamp: string | null): string | null {
 }
 
 /** Shows service and GPS status after sign-in. The driver can always open the job queue from here. */
+function fact(label: string, value: string | null | undefined, mono = false) {
+  return (
+    <div className="flex items-baseline justify-between gap-4 border-b border-[#e4e7ec] py-2.5">
+      <span className="shrink-0 text-sm text-[#667085]">{label}</span>
+      <span className={`min-w-0 text-right text-sm font-medium text-[#1c2430] ${mono ? 'font-mono' : ''}`}>
+        {value?.trim() || '—'}
+      </span>
+    </div>
+  );
+}
+
 export default function StartingServices({ children }: { children: React.ReactNode }) {
+  const nav = useDriverNav();
   const pathname = usePathname() || '/driver';
   const onLogin = pathname === '/driver';
+  const onInstall = pathname === '/driver/install';
   const [signedIn, setSignedIn] = useState(false);
   const [phase, setPhase] = useState<Phase>('pending');
   const [services, setServices] = useState<ServiceRow[]>([]);
@@ -105,6 +130,7 @@ export default function StartingServices({ children }: { children: React.ReactNo
   }
 
   useLayoutEffect(() => {
+    if (onInstall) return;
     if (onLogin) {
       setSignedIn(false);
       clearGpsGate();
@@ -113,10 +139,10 @@ export default function StartingServices({ children }: { children: React.ReactNo
     const session = readDriverSession();
     setSignedIn(session != null);
     if (session && gpsGatePassed(session)) setPhase('ready');
-  }, [onLogin]);
+  }, [onInstall, onLogin]);
 
   useEffect(() => {
-    if (onLogin || !signedIn) return;
+    if (onLogin || onInstall || !signedIn) return;
     const session = readDriverSession();
     if (!session) return;
     const driver = session;
@@ -196,52 +222,61 @@ export default function StartingServices({ children }: { children: React.ReactNo
     return () => {
       cancelled = true;
     };
-  }, [attempt, onLogin, signedIn]);
+  }, [attempt, onInstall, onLogin, signedIn]);
 
-  if (onLogin || !signedIn || phase === 'ready') return <>{children}</>;
+  if (onLogin || onInstall || !signedIn || phase === 'ready') return <>{children}</>;
 
   if (phase === 'gps') {
-    const clock = gpsClock(gps?.gpstimeNz ?? null);
+    const clock = gpsClock(gps?.gpstimeNz ?? gps?.gpstime ?? null);
     const age = gps?.ageSeconds != null ? ageLabel(gps.ageSeconds) : null;
     const title =
       gpsStatus === 'checking'
-        ? 'Checking GPS'
+        ? 'Checking the device'
         : gpsStatus === 'fresh'
-          ? 'GPS is current'
+          ? 'Device is reading'
           : gpsStatus === 'missing'
-            ? 'No GPS position yet'
+            ? gps?.imei
+              ? 'This IMEI is not reading'
+              : 'No IMEI on this login'
             : gpsStatus === 'error'
-              ? 'GPS check did not finish'
-              : 'GPS is not current';
+              ? 'Device check did not finish'
+              : 'Last reading is old';
     const detail =
-      gpsStatus === 'checking'
-        ? 'The services are running. Pause here while the last position for this driver is read.'
+      gps?.note?.trim() ||
+      (gpsStatus === 'checking'
+        ? 'Pause here while the IMEI on this truck login is matched to a stored reading.'
         : gpsStatus === 'fresh'
-          ? `Last position ${clock ?? 'just now'}${age ? `, ${age}` : ''}. Opening the job queue.`
-          : gpsStatus === 'missing'
-            ? 'There is no stored position for this driver yet. If these services just started, the first fix has not arrived. Try again, or go on to the job queue.'
-            : gpsStatus === 'error'
-              ? 'The last position could not be read. Try again, or go on to the job queue.'
-              : `The last position is ${age ?? 'old'}${clock ? ` (${clock})` : ''}. It needs to be from the last minute. Check the tracker is on and has a signal.`;
+          ? `Last GPS ${clock ?? 'just now'}${age ? `, ${age}` : ''}. Opening the job queue.`
+          : gpsStatus === 'error'
+            ? 'The device reading could not be loaded. Try again, or go on to the job queue.'
+            : 'The login IMEI has no current reading.');
+    const reading =
+      gpsStatus === 'checking' ? 'Checking' : gps?.found ? (gps.fresh ? 'Yes, current' : 'Yes, stored') : 'No';
 
     return (
-      <div className="flex flex-1 flex-col px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(2.5rem,env(safe-area-inset-top))]">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(2.5rem,env(safe-area-inset-top))]">
         <p className="text-sm font-semibold uppercase tracking-[0.18em] text-[#1f9d55]">Driver</p>
         <h1 className="mt-2 text-3xl font-semibold tracking-tight text-[#1c2430]">{title}</h1>
-        {gpsStatus === 'fresh' && (
-          <div className="mt-8 flex h-20 w-20 items-center justify-center rounded-full bg-[#1f9d55] text-white" aria-hidden>
-            <svg viewBox="0 0 24 24" className="h-10 w-10" fill="none" stroke="currentColor" strokeWidth="2.5">
-              <path d="M5 13l4 4L19 7" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </div>
-        )}
         <p className="mt-4 text-base leading-snug text-[#667085]">{detail}</p>
-        {gpsStatus === 'stale' && (gps?.location || gps?.truckId) && (
-          <p className="mt-3 text-base text-[#1c2430]">
-            {[gps.truckId, gps.location].filter(Boolean).join(' · ')}
-          </p>
-        )}
-        {gpsStatus === 'error' && error && <p className="mt-4 text-base text-[#b42318]">{error}</p>}
+        {gpsStatus === 'error' && error ? <p className="mt-3 text-base text-[#b42318]">{error}</p> : null}
+        {gps ? (
+          <div className="mt-4 rounded-2xl bg-white px-4">
+            {fact('Truck', gps.driverName)}
+            {fact('Login', gps.email)}
+            {fact('Plate', gps.truckRego)}
+            {fact('IMEI', gps.imei, true)}
+            {fact('Device', gps.deviceName || gps.truckId)}
+            {fact('Reading', reading)}
+            {fact('Battery', gps.battery)}
+            {fact('Last GPS', gps.gpstime, true)}
+            {fact('New Zealand', gps.gpstimeNz ? `${gps.gpstimeNz}${age ? ` · ${age}` : ''}` : null, true)}
+            {fact('Fetched', gps.polltime, true)}
+            {fact('Where', gps.location)}
+            {fact('Coordinates', gps.coordinates, true)}
+            {fact('Fence', gps.fence)}
+            {fact('Soft fence', gps.softFence)}
+          </div>
+        ) : null}
         <div className="mt-8 flex flex-col gap-3">
           <button
             type="button"
@@ -259,6 +294,9 @@ export default function StartingServices({ children }: { children: React.ReactNo
               Try again
             </button>
           )}
+          <button type="button" onClick={() => nav.signOut()} className="h-14 w-full text-lg font-semibold text-[#175cd3]">
+            Sign out
+          </button>
         </div>
       </div>
     );
@@ -303,6 +341,9 @@ export default function StartingServices({ children }: { children: React.ReactNo
             Try again
           </button>
         )}
+        <button type="button" onClick={() => nav.signOut()} className="h-14 w-full text-lg font-semibold text-[#175cd3]">
+          Sign out
+        </button>
       </div>
     </div>
   );

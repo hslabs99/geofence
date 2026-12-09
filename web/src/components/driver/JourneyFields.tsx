@@ -55,12 +55,13 @@ function pill(filled: boolean): string {
   return `${tagBase} ${filled ? 'bg-[#1f9d55] text-white' : 'bg-[#b42318] text-white'}`;
 }
 
-/** Small header buttons for the fields this VWork account still needs before End job. */
+/** Small header buttons for the questions turned on for this job, above step 0. */
 export default function JourneyFields({
   jobId,
   job,
   watch,
   staff,
+  keys: configuredKeys,
   focus,
   onFocusHandled,
   onSaved,
@@ -69,12 +70,14 @@ export default function JourneyFields({
   job: DriverJob;
   watch: boolean;
   staff: { control?: true; actor?: { email: string; role: 'Super Admin' | 'Admin' } };
+  /** Questions enabled in driver app settings. Omitted until that list has loaded. */
+  keys?: JourneyCaptureKey[];
   focus?: JourneyCaptureKey | null;
   onFocusHandled?: () => void;
   onSaved: (job: DriverJob) => void;
 }) {
   const locked = watch || Boolean(job.step_5_click?.trim());
-  const keys = journeyCaptureKeys(job.vwork_account);
+  const keys = configuredKeys ?? journeyCaptureKeys(job.vwork_account);
   const [yesNoKey, setYesNoKey] = useState<'finalLoad' | 'containsMog' | null>(null);
   const [docketOpen, setDocketOpen] = useState(false);
   const [docket, setDocket] = useState(job.field_docket_number ?? '');

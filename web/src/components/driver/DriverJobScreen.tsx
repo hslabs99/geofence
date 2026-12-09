@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import LocationServiceStatus from '@/components/LocationServiceStatus';
 import ApproachMeters, { useJobApproach } from '@/components/driver/ApproachMeters';
+import CustomFieldLines, { linesForJob } from '@/components/driver/CustomFieldLines';
 import JourneyFields from '@/components/driver/JourneyFields';
 import { DriverLink, useDriverNav } from '@/components/driver/driver-nav';
 import DriverDiversionControl from '@/components/driver/DriverDiversionControl';
@@ -15,6 +16,13 @@ import type { JourneyCaptureKey } from '@/lib/journey-capture';
 import { staffActorPayload } from '@/lib/staff-session';
 
 export type DriverScreenMode = 'control' | 'watch' | null;
+
+const CAPTURE_KEYS: JourneyCaptureKey[] = ['fieldDocket', 'photo', 'weight', 'finalLoad', 'containsMog'];
+
+function readCaptureKeys(value: unknown): JourneyCaptureKey[] | null {
+  if (!Array.isArray(value)) return null;
+  return value.filter((key): key is JourneyCaptureKey => typeof key === 'string' && CAPTURE_KEYS.includes(key as JourneyCaptureKey));
+}
 
 const MAP_PIN =
   'M12 0C7.6 0 4 3.4 4 7.6 4 12.8 12 22 12 22s8-9.2 8-14.4C20 3.4 16.4 0 12 0zm0 10.6a3 3 0 1 1 0-6 3 3 0 0 1 0 6z';
@@ -130,17 +138,17 @@ function ConfirmJobDetails({
   plates: SuggestedPlates | null;
   watch: boolean;
   saving: boolean;
-  onConfirm: (values: { driverName: string; truckRego: string; trailerRego: string }) => void;
+  onConfirm: (values: { driverName: string }) => void;
 }) {
   const confirmed = jobDetailsConfirmed(job);
   const [driverName, setDriverName] = useState('');
-  const [truckRego, setTruckRego] = useState(plates?.truckRego ?? job.truck_rego?.trim() ?? '');
-  const [trailerRego, setTrailerRego] = useState(plates?.trailerRego ?? job.trailer_rego?.trim() ?? '');
+  const truckRego = plates?.truckRego?.trim() ?? '';
+  const trailerRego = plates?.trailerRego?.trim() || 'NA';
   const truckId = job.truck_id?.trim() ?? '';
-  const ready = driverName.trim() !== '' && truckRego.trim() !== '' && truckId !== '';
+  const ready = driverName.trim() !== '' && truckRego !== '' && truckId !== '';
 
   if (confirmed) {
-    const summary = [job.confirmed_driver, job.truck_rego, job.trailer_rego]
+    const summary = [job.truck_id, job.confirmed_driver, job.truck_rego, job.trailer_rego]
       .map((value) => value?.trim() || '')
       .filter(Boolean)
       .join(' · ');
@@ -158,16 +166,12 @@ function ConfirmJobDetails({
       onSubmit={(event) => {
         event.preventDefault();
         if (!ready || watch || saving) return;
-        onConfirm({
-          driverName: driverName.trim(),
-          truckRego: truckRego.trim(),
-          trailerRego: trailerRego.trim(),
-        });
+        onConfirm({ driverName: driverName.trim() });
       }}
     >
       <p className="text-lg font-semibold text-[#1c2430]">Step 0 · Confirm job details</p>
       <p className="mt-1 text-sm leading-snug text-[#667085]">
-        Enter your name for this job. Check the truck and trailer registrations. A blank trailer is saved as NA.
+        Enter your name for this job. The truck ID, truck registration, and trailer registration go back to VWork.
       </p>
       <p className="mt-3 text-sm text-[#344054]">Truck ID {truckId || 'is missing, so this job cannot start.'}</p>
       <label className="mt-3 block text-xs font-medium uppercase tracking-wide text-[#667085]">
@@ -180,27 +184,16 @@ function ConfirmJobDetails({
           className="mt-1 h-12 w-full rounded-xl border border-[#d0d5dd] px-3 text-base font-normal normal-case tracking-normal text-[#1c2430] disabled:bg-[#f2f4f7]"
         />
       </label>
-      <label className="mt-3 block text-xs font-medium uppercase tracking-wide text-[#667085]">
-        Truck registration
-        <input
-          value={truckRego}
-          onChange={(event) => setTruckRego(event.target.value)}
-          disabled={watch || saving}
-          autoCapitalize="characters"
-          className="mt-1 h-12 w-full rounded-xl border border-[#d0d5dd] px-3 text-base font-normal normal-case tracking-normal text-[#1c2430] disabled:bg-[#f2f4f7]"
-        />
-      </label>
-      <label className="mt-3 block text-xs font-medium uppercase tracking-wide text-[#667085]">
-        Trailer registration
-        <input
-          value={trailerRego}
-          onChange={(event) => setTrailerRego(event.target.value)}
-          disabled={watch || saving}
-          autoCapitalize="characters"
-          placeholder="Blank is saved as NA"
-          className="mt-1 h-12 w-full rounded-xl border border-[#d0d5dd] px-3 text-base font-normal normal-case tracking-normal text-[#1c2430] placeholder:text-[#98a2b3] disabled:bg-[#f2f4f7]"
-        />
-      </label>
+      <div className="mt-3">
+        <p className="text-xs font-medium uppercase tracking-wide text-[#667085]">Truck registration</p>
+        <p className={`mt-1 text-base font-semibold ${truckRego ? 'text-[#1c2430]' : 'text-[#b42318]'}`}>
+          {truckRego || 'Not set on this truck'}
+        </p>
+      </div>
+      <div className="mt-3">
+        <p className="text-xs font-medium uppercase tracking-wide text-[#667085]">Trailer registration</p>
+        <p className="mt-1 text-base font-semibold text-[#1c2430]">{trailerRego}</p>
+      </div>
       <button
         type="submit"
         disabled={!ready || watch || saving}
@@ -246,6 +239,8 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
       }
   | null>(null);
   const [fieldFocus, setFieldFocus] = useState<JourneyCaptureKey | null>(null);
+  const [captureKeys, setCaptureKeys] = useState<JourneyCaptureKey[] | null>(null);
+  const [customFieldNames, setCustomFieldNames] = useState<string[]>([]);
   const [diversionRefresh, setDiversionRefresh] = useState(0);
   const [view, setView] = useState<'job' | 'log'>('job');
   const [jobPollMs, setJobPollMs] = useState(600_000);
@@ -254,6 +249,7 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
 
   useEffect(() => {
     let cancelled = false;
+    setCaptureKeys(null);
     fetch(`/api/driver-jobs/${encodeURIComponent(id)}`, { cache: 'no-store' })
       .then(async (r) => {
         const data = await r.json();
@@ -263,6 +259,9 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
       .then((data) => {
         if (!cancelled) {
           setJob(data.row as DriverJob);
+          if (Array.isArray(data.row?.customFieldNames)) setCustomFieldNames(data.row.customFieldNames);
+          const nextKeys = readCaptureKeys(data.captureKeys);
+          if (nextKeys) setCaptureKeys(nextKeys);
           const nextLegs = legsFrom(data);
           if (nextLegs) setLegs(nextLegs);
           setPlates(
@@ -374,6 +373,9 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
         })
         .then((data) => {
           setJob(data.row as DriverJob);
+          if (Array.isArray(data.row?.customFieldNames)) setCustomFieldNames(data.row.customFieldNames);
+          const nextKeys = readCaptureKeys(data.captureKeys);
+          if (nextKeys) setCaptureKeys(nextKeys);
           const nextLegs = legsFrom(data);
           if (nextLegs) setLegs(nextLegs);
           if (typeof data.driverJobPollSeconds === 'number' && data.driverJobPollSeconds >= 60) {
@@ -396,6 +398,9 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
         })
         .then((data) => {
           setJob(data.row as DriverJob);
+          if (Array.isArray(data.row?.customFieldNames)) setCustomFieldNames(data.row.customFieldNames);
+          const nextKeys = readCaptureKeys(data.captureKeys);
+          if (nextKeys) setCaptureKeys(nextKeys);
           const nextLegs = legsFrom(data);
           if (nextLegs) setLegs(nextLegs);
         })
@@ -410,7 +415,7 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
     return actor ? { control: true, actor } : {};
   }
 
-  async function confirmDetails(values: { driverName: string; truckRego: string; trailerRego: string }) {
+  async function confirmDetails(values: { driverName: string }) {
     if (!job || watch) return;
     if (control && !staffActorPayload()) {
       setError('Sign in as an admin to control this job.');
@@ -430,7 +435,6 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error ?? res.statusText);
-      setPlates({ truckRego: values.truckRego, trailerRego: values.trailerRego });
       setJob(data.row as DriverJob);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -560,6 +564,7 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
   }
 
   const done = job ? completedGateCount(job) : 0;
+  const customLines = linesForJob(job?.custom_fields, customFieldNames);
   const nextStep = done < DRIVER_GATES.length ? done + 1 : null;
   const wineryEta = job && done === 3 ? wineryArrivalEta(job) : null;
   const approach = useJobApproach(job?.id ?? 0, done);
@@ -627,9 +632,19 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
                     type="button"
                     onClick={() => {
                       setMenuOpen(false);
-                      setView('log');
+                      nav.push('/gps');
                     }}
                     className="block w-full px-4 py-3 text-left text-base text-[#1c2430]"
+                  >
+                    GPS status
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setView('log');
+                    }}
+                    className="block w-full border-t border-[#eaecf0] px-4 py-3 text-left text-base text-[#1c2430]"
                   >
                     Log
                   </button>
@@ -721,11 +736,13 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
             <DriverDiversionControl jobId={job.id} refreshKey={diversionRefresh} embedded readOnly={watch} control={control} />
           </div>
           <div className="flex flex-col gap-3 px-4 py-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+            {customLines.length > 0 && <CustomFieldLines lines={customLines} tone="job" links />}
             <JourneyFields
               jobId={id}
               job={job}
               watch={watch}
               staff={staffFields()}
+              keys={captureKeys ?? undefined}
               focus={fieldFocus}
               onFocusHandled={() => setFieldFocus(null)}
               onSaved={setJob}

@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import LocationServiceStatus from '@/components/LocationServiceStatus';
+import CustomFieldLines, { linesForJob } from '@/components/driver/CustomFieldLines';
 import { DriverLink, useDriverNav } from '@/components/driver/driver-nav';
 import { DRIVER_GATES, completedGateCount, driverOpenKey, jobDetailsConfirmed, truckStage, type DriverJob } from '@/lib/driver-jobs';
 
@@ -48,23 +49,28 @@ function isLiveJob(job: DriverJob): boolean {
   return !job.step_5_click?.trim();
 }
 
-/** Job driver text is the user name, the email, or "Name (email)" when names are shared. */
-function isCurrentDriverJob(
+/** A job belongs to this login when its truck ID is the truck they signed in with. */
+function isCurrentTruckJob(
   job: DriverJob,
   driverName: string | null,
   surname: string | null,
   email: string | null,
 ): boolean {
+  const truck = (job.truck_id ?? '').trim().toLowerCase();
+  const keys = [email, driverName]
+    .map((value) => (value ?? '').trim().toLowerCase())
+    .filter((value, index, all) => value !== '' && all.indexOf(value) === index);
+  if (truck && keys.includes(truck)) return true;
   const assigned = (job.driver ?? '').trim().toLowerCase();
   if (!assigned) return false;
   const first = (driverName ?? '').trim();
   const last = (surname ?? '').trim();
   const mail = (email ?? '').trim();
   const full = [first, last].filter(Boolean).join(' ');
-  const keys = [first, full, mail];
-  if (full && mail) keys.push(`${full} (${mail})`);
-  if (first && mail && first.toLowerCase() !== full.toLowerCase()) keys.push(`${first} (${mail})`);
-  return keys.some((key) => key.trim().toLowerCase() === assigned);
+  const names = [first, full, mail];
+  if (full && mail) names.push(`${full} (${mail})`);
+  if (first && mail && first.toLowerCase() !== full.toLowerCase()) names.push(`${first} (${mail})`);
+  return names.some((key) => key.trim().toLowerCase() === assigned);
 }
 
 /** Oldest planned start first. Jobs with no planned start stay at the end. */
@@ -132,7 +138,21 @@ function DriverMoreMenu() {
             type="button"
             role="menuitem"
             className="block w-full px-4 py-3 text-left text-sm font-medium text-ink"
-            onClick={() => nav.push('/locations')}
+            onClick={() => {
+              setOpen(false);
+              nav.push('/gps');
+            }}
+          >
+            GPS status
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="block w-full px-4 py-3 text-left text-sm font-medium text-ink"
+            onClick={() => {
+              setOpen(false);
+              nav.push('/locations');
+            }}
           >
             GPS Log
           </button>
@@ -254,7 +274,7 @@ export default function DriverHomePage() {
     const sorted = [...jobs].sort(byPlannedStart);
     return sorted.filter((job) => {
       if (!showAllJobs && !isLiveJob(job)) return false;
-      if (!showAllUserJobs && !isCurrentDriverJob(job, nav.driverName, nav.surname, nav.email)) return false;
+      if (!showAllUserJobs && !isCurrentTruckJob(job, nav.driverName, nav.surname, nav.email)) return false;
       return true;
     });
   }, [jobs, showAllJobs, showAllUserJobs, nav.driverName, nav.surname, nav.email]);
@@ -271,11 +291,11 @@ export default function DriverHomePage() {
       <header className="sticky top-0 z-10 flex flex-col gap-4 border-b border-line bg-white px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-4">
         <div className="flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-brand text-sm font-semibold text-white">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#1f9d55] text-sm font-semibold text-white">
               {driverInitial(driverLabel)}
             </div>
             <div className="flex min-w-0 flex-col gap-1">
-              <p className="text-xs leading-none text-muted">Driver</p>
+              <p className="text-xs leading-none text-muted">Truck</p>
               <p className="truncate text-sm font-semibold leading-none text-ink">{driverLabel ?? 'Driver'}</p>
             </div>
           </div>
@@ -308,13 +328,13 @@ export default function DriverHomePage() {
             }`}
           >
             {showAllUserJobs ? <CheckIcon /> : null}
-            All drivers
+            All trucks
           </button>
           <button
             type="button"
             disabled={refreshing}
             onClick={() => void refreshJobs()}
-            className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-full bg-brand px-3.5 py-1.5 text-sm font-semibold text-white hover:bg-brand-ink disabled:opacity-60"
+            className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#1f9d55] px-3.5 py-1.5 text-sm font-semibold text-white hover:bg-[#178746] disabled:opacity-60"
           >
             <RefreshIcon spinning={refreshing} />
             Refresh
@@ -333,10 +353,10 @@ export default function DriverHomePage() {
         ) : visibleJobs.length === 0 ? (
           <p className="text-sm leading-relaxed text-muted">
             {!showAllJobs && !showAllUserJobs
-              ? 'No live jobs for this driver.'
+              ? 'No live jobs for this truck.'
               : !showAllJobs
                 ? 'No live jobs.'
-                : 'No jobs for this driver.'}
+                : 'No jobs for this truck.'}
           </p>
         ) : (
           <ul className="flex flex-col gap-3">
@@ -347,6 +367,7 @@ export default function DriverHomePage() {
               const blockedByOpen = openJob != null && !open && !finished;
               const vineyard = job.vineyard_name?.trim() || '';
               const winery = job.winery_name?.trim() || '';
+              const customLines = linesForJob(job.custom_fields, job.customFieldNames);
               const when = plannedWhen(job.planned_start_time);
               const truck = job.truck_id?.trim() || '';
               const footer = [when, truck].filter(Boolean).join(' · ') || 'No planned start';
@@ -381,6 +402,7 @@ export default function DriverHomePage() {
                     ) : (
                       <p className="text-base font-medium text-muted">No vineyard or winery</p>
                     )}
+                    <CustomFieldLines lines={customLines} />
                     <div className="flex items-center justify-between gap-3 border-t border-line pt-3 text-sm">
                       <span className="min-w-0 truncate text-muted">{footer}</span>
                       <span className="shrink-0 font-mono font-semibold tabular-nums text-brand-ink group-hover:underline">

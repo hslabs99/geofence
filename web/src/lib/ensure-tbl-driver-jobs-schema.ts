@@ -5,7 +5,10 @@ let driverJobsEnsured = false;
 
 /** Creates tbl_driver_jobs if missing (same as web/sql/create_tbl_driver_jobs.sql). Safe to call repeatedly. */
 export async function ensureTblDriverJobsSchema(): Promise<void> {
-  if (driverJobsEnsured) return;
+  if (driverJobsEnsured) {
+    await execute(`ALTER TABLE tbl_driver_jobs ADD COLUMN IF NOT EXISTS custom_fields text`);
+    return;
+  }
 
   await execute(`
     CREATE TABLE IF NOT EXISTS tbl_driver_jobs (
@@ -139,6 +142,7 @@ export async function ensureTblDriverJobsSchema(): Promise<void> {
   await execute(`ALTER TABLE tbl_driver_jobs ADD COLUMN IF NOT EXISTS weighbridge_weight text`);
   await execute(`ALTER TABLE tbl_driver_jobs ADD COLUMN IF NOT EXISTS weighbridge_photo text`);
   await execute(`ALTER TABLE tbl_driver_jobs ADD COLUMN IF NOT EXISTS field_docket_number text`);
+  await execute(`ALTER TABLE tbl_driver_jobs ADD COLUMN IF NOT EXISTS custom_fields text`);
   await execute(`
     CREATE TABLE IF NOT EXISTS tbl_truck_plates (
       truck_id      text PRIMARY KEY,

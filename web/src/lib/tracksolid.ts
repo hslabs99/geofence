@@ -539,6 +539,28 @@ export interface CurrentLocationFix {
   lng: number | null;
   location: string | null;
   fencename: string | null;
+  /** Charge left, from the same location payload. Null when this device does not report it. */
+  battery: string | null;
+}
+
+function batteryNumber(value: unknown): number | null {
+  if (value == null) return null;
+  const text = String(value).trim();
+  if (!text || text.toLowerCase() === 'null') return null;
+  const n = Number(text);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Charge left from one location row. Percent when the device reports 0–100, otherwise a small internal voltage. */
+export function batteryLeft(row: Record<string, unknown>): string | null {
+  const elect = batteryNumber(row.electQuantity ?? row.elect_quantity);
+  const internal = batteryNumber(row.batteryPowerVal ?? row.battery_power_val ?? row.batteryPower);
+  const external = batteryNumber(row.powerValue ?? row.power_value);
+  if (elect != null && elect >= 0 && elect <= 100) return `${Math.round(elect)}%`;
+  if (internal != null && internal >= 1 && internal <= 100) return `${Math.round(internal)}%`;
+  if (internal != null && internal > 0 && internal < 1) return `${internal} V`;
+  if (external != null && external >= 0 && external <= 100) return `${Math.round(external)}%`;
+  return null;
 }
 
 export async function getCurrentLocations(
@@ -581,6 +603,7 @@ function parseCurrentLocationFix(row: Record<string, unknown>): CurrentLocationF
     lng: lng != null && Number.isFinite(lng) ? lng : null,
     location: pickDeviceString(row, ['locDesc', 'location', 'address']) ?? null,
     fencename: pickDeviceString(row, ['fenceName', 'fence_name', 'fencename', 'geofenceName', 'geoFenceName']) ?? null,
+    battery: batteryLeft(row),
   };
 }
 

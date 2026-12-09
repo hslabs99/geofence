@@ -1,4 +1,4 @@
-/** Compulsory answers the driver enters on the job, after step 0. Which set depends on the VWork account. */
+/** Fallback questions used before driver app settings have been read for this account. */
 
 export type JourneyCaptureKey = 'fieldDocket' | 'photo' | 'weight' | 'finalLoad' | 'containsMog';
 
@@ -18,7 +18,7 @@ const LABELS: Record<JourneyCaptureKey, string> = {
   containsMog: 'Contains MOG',
 };
 
-/** Delegat needs the docket and weighbridge. Others needs Final load and Contains MOG. */
+/** Account list used only when that client's templates have not been read yet. */
 export function journeyCaptureKeys(account: string | null | undefined): JourneyCaptureKey[] {
   if (account === 'delegat') return ['fieldDocket', 'photo', 'weight'];
   if (account === 'others') return ['finalLoad', 'containsMog'];

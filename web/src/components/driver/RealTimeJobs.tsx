@@ -276,7 +276,7 @@ function yesNoLabel(value: string | null | undefined): string {
 
 function JourneyIcons({ job }: { job: LiveDriverJob }) {
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
-  const keys = journeyCaptureKeys(job.vwork_account);
+  const keys = job.captureKeys ?? journeyCaptureKeys(job.vwork_account);
   const finalLoad = yesNoLabel(job.final_load);
   const containsMog = yesNoLabel(job.contains_mog);
   const docket = job.field_docket_number?.trim() || 'Not entered';
@@ -676,6 +676,7 @@ export default function RealTimeJobs() {
   const [filterVineyard, setFilterVineyard] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
   const [onlyLive, setOnlyLive] = useState(false);
+  const [showLogic, setShowLogic] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [nextRefreshAt, setNextRefreshAt] = useState<number | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -752,6 +753,15 @@ export default function RealTimeJobs() {
 
   return (
     <div>
+      <button
+        type="button"
+        onClick={() => setShowLogic((open) => !open)}
+        aria-expanded={showLogic}
+        className="mb-3 text-sm font-medium text-blue-700 hover:underline dark:text-blue-300"
+      >
+        {showLogic ? 'Hide logic' : 'Read logic'}
+      </button>
+      {showLogic && (
       <p className="mb-3 text-sm text-zinc-600 dark:text-zinc-400">
         Every job stays on this list, including ones that have finished step 5, so the log is still here for a debrief.
         Turn on Only live jobs to hide finished jobs and jobs that have not started. The long gaps are the roads to and from the vineyard.
@@ -764,6 +774,7 @@ export default function RealTimeJobs() {
         Step 1 shows the day and date the job started. Each row shows the last GPS point received for that truck. Once the job has finished, that time stops at the end of the job, so a later ping on the same truck does not move it. Current location opens the latest stored fix for that IMEI in a new Google Maps tab, including when the job has not started. The ring at the top right counts down to the next refresh, 3 seconds after each TrackSolid location fetch. Refresh now loads the list immediately.
         Filter by mode together with a vineyard or winery to see what is about to arrive. Live trucks are listed first, then finished jobs with the latest ending time first.
       </p>
+      )}
 
       <div className="mb-4 rounded-lg border border-zinc-200 bg-white p-3 dark:border-zinc-700 dark:bg-zinc-900">
         <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Filters</h2>

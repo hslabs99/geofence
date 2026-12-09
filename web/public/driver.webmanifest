@@ -1,0 +1,18 @@
+{
+  "id": "/driver",
+  "name": "Driver",
+  "short_name": "Driver",
+  "description": "Sign in with your truck ID",
+  "start_url": "/driver",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f4f7f8",
+  "theme_color": "#1f9d55",
+  "icons": [
+    { "src": "/driver-icon/192", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/driver-icon/512", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/driver-icon/192", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "/driver-icon/512", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { query } from '@/lib/db';
+import { recordDriverLogin } from '@/lib/driver-logins';
 import { ensureDriverUserSchema } from '@/lib/ensure-driver-user';
 import { normalizeUserType } from '@/lib/user-types';
 
@@ -12,9 +13,10 @@ type DriverRow = {
   surname: string | null;
   user_type: string | null;
   truck_rego: string | null;
+  imei: string | null;
 };
 
-/** POST: driver portal login. Driver ID matches email or first name. Driver users only. */
+/** POST: truck login. The truck ID matches email or first name. Driver users only. */
 export async function POST(request: Request) {
   try {
     await ensureDriverUserSchema();
@@ -23,14 +25,14 @@ export async function POST(request: Request) {
     const id = (driverId ?? '').trim().toLowerCase();
 
     if (!id) {
-      return NextResponse.json({ error: 'Driver ID is required' }, { status: 400 });
+      return NextResponse.json({ error: 'Truck ID is required' }, { status: 400 });
     }
     if (!password || typeof password !== 'string') {
       return NextResponse.json({ error: 'Password is required' }, { status: 400 });
     }
 
     const rows = await query<DriverRow>(
-      `SELECT userid, email, password, firstname, surname, user_type, truck_rego
+      `SELECT userid, email, password, firstname, surname, user_type, truck_rego, NULLIF(btrim(imei), '') AS imei
        FROM tbl_users
        WHERE LOWER(TRIM(COALESCE(user_type, ''))) = 'driver'
          AND (
@@ -41,15 +43,18 @@ export async function POST(request: Request) {
     );
     const user = rows[0];
     if (!user || normalizeUserType(user.user_type) !== 'Driver') {
-      return NextResponse.json({ error: 'Invalid driver ID or password' }, { status: 401 });
+      return NextResponse.json({ error: 'Invalid truck ID or password' }, { status: 401 });
     }
 
     const match = await bcrypt.compare(password, user.password);
     if (!match) {
-      return NextResponse.json({ error: 'Invalid driver ID or password' }, { status: 401 });
+      return NextResponse.json({ error: 'Invalid truck ID or password' }, { status: 401 });
     }
 
+    await recordDriverLogin(user.userid, user.email);
+
     const truckRego = (user.truck_rego ?? '').trim() || null;
+    const imei = (user.imei ?? '').trim() || null;
     return NextResponse.json({
       ok: true,
       user: {
@@ -59,6 +64,7 @@ export async function POST(request: Request) {
         surname: user.surname,
         driverName: (user.firstname ?? '').trim() || user.email,
         ...(truckRego != null && { truckRego }),
+        ...(imei != null && { imei }),
       },
     });
   } catch (err) {

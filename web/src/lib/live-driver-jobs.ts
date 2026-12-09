@@ -1,10 +1,12 @@
 import { query } from '@/lib/db';
+import { loadCaptureIndex, resolveCaptureKeys } from '@/lib/driver-additional-questions';
 import { ensureDriverDiversionsSchema } from '@/lib/driver-diversions';
 import { ensureCurrentLocationsSchema, fillCurrentLocationGpsTimeNz } from '@/lib/ensure-current-locations-schema';
 import { ensureTblDriverJobsSchema } from '@/lib/ensure-tbl-driver-jobs-schema';
 import { driverLocationSchedule, loadCurrentLocationSettings } from '@/lib/current-location-poll';
 import { fenceProximity, gpsGhostFromFixes, loadDepartureFixes, vineyardDeparture, wineryFinish, type GpsGhost } from '@/lib/gate-proximity';
 import { completedGateCount, DRIVER_JOB_COLUMNS, type DriverJob, type GateFenceKind } from '@/lib/driver-jobs';
+import type { JourneyCaptureKey } from '@/lib/journey-capture';
 import { fillGateGpsTimes } from '@/lib/fill-gate-gps';
 
 export type LivePlace = {
@@ -45,7 +47,12 @@ export type LiveDiversion = {
   startedAt: string;
 };
 
-export type LiveDriverJob = DriverJob & { place: LivePlace; diversion: LiveDiversion | null };
+export type LiveDriverJob = DriverJob & {
+  place: LivePlace;
+  diversion: LiveDiversion | null;
+  /** Questions turned on for this job's client and template. Shown above step 0. */
+  captureKeys: JourneyCaptureKey[];
+};
 
 type LiveSqlRow = DriverJob & {
   gpstime_nz: string | null;
@@ -243,6 +250,7 @@ export async function loadLiveDriverJobs(): Promise<{
       weighbridge_weight: row.weighbridge_weight,
       has_weighbridge_photo: flagOf(row.has_weighbridge_photo),
       opened_by: row.opened_by?.trim() || null,
+      custom_fields: row.custom_fields,
       place: {
         vineyardMeters,
         vineyardInside: vineyardMeters === 0,
@@ -269,6 +277,7 @@ export async function loadLiveDriverJobs(): Promise<{
         }),
       },
       diversion: null,
+      captureKeys: [],
     };
     return job;
   });
@@ -360,6 +369,11 @@ export async function loadLiveDriverJobs(): Promise<{
         startedAt: hit.started_at,
       };
     }
+  }
+
+  const captureIndex = await loadCaptureIndex();
+  for (const job of rows) {
+    job.captureKeys = resolveCaptureKeys(captureIndex, job.vwork_account, job.template);
   }
 
   return { rows, ...schedule };

@@ -34,6 +34,7 @@ function mapUserRow(row: Record<string, unknown>): Record<string, unknown> & { u
   const safe = jsonSafe(row) as Record<string, unknown>;
   const raw = getRawUserType(safe);
   const userType = normalizeUserType(raw);
+  delete safe.login_password;
   return { ...safe, userType };
 }
 
@@ -91,6 +92,7 @@ export async function PUT(
     }
     if (password !== undefined && password !== '' && typeof password === 'string' && password.length >= 6) {
       data.password = await bcrypt.hash(password, 10);
+      data.login_password = password;
     }
     if (Object.keys(data).length === 0) {
       return NextResponse.json({ error: 'Nothing to update' }, { status: 400 });
@@ -105,7 +107,7 @@ export async function PUT(
     const rows = await query<Record<string, unknown>>('SELECT * FROM tbl_users WHERE userid = $1', [userid]);
     const user = rows[0];
     if (!user) return NextResponse.json({ error: 'User not found after update' }, { status: 404 });
-    return NextResponse.json({ user: jsonSafe(user) });
+    return NextResponse.json({ user: mapUserRow(user) });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const code = (err as { code?: string }).code;

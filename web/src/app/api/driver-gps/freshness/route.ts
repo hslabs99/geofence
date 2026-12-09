@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { driverGpsFreshness } from '@/lib/current-location-poll';
 
-/** GET ?email=&name=&truck= — last GPS fix for the signed-in driver, and whether it is within one minute. */
+/** GET ?email=&name=&truck= — the login IMEI, and the stored reading that IMEI fetched. */
 export async function GET(request: Request) {
   try {
     const url = new URL(request.url);

@@ -206,6 +206,16 @@ function applySteps(row: VworkFeedRow, job: XmlEl): void {
   });
 }
 
+function storedCustomValue(field: XmlEl): string | null {
+  const direct = childText(field, 'value');
+  if (direct) return direct;
+  for (const name of ['url', 'filename', 'file_name']) {
+    const extra = childText(field, name);
+    if (extra) return extra;
+  }
+  return null;
+}
+
 function applyCustomFields(row: VworkFeedRow, job: XmlEl): void {
   const wrap = job.children.find((child) => child.name === 'custom_fields');
   const fields = wrap?.children.filter((child) => child.name === 'custom_field') ?? [];
@@ -213,7 +223,7 @@ function applyCustomFields(row: VworkFeedRow, job: XmlEl): void {
   const target = row as unknown as Record<string, string | null>;
   for (const field of fields) {
     const name = childText(field, 'name');
-    const value = childText(field, 'value');
+    const value = storedCustomValue(field);
     if (!name || value == null) continue;
     const key = name.toLowerCase().replace(/[^a-z0-9]/g, '');
     const column = CUSTOM_TO_COLUMN[key];
@@ -534,6 +544,31 @@ export async function listVworkRequiredFields(account: string, vworkJobId: strin
   const fields = await readRequiredFields(ready.apiKey, vworkJobId);
   if (!fields) throw new Error(`VWork did not return job ${vworkJobId}`);
   return fields;
+}
+
+/** Every custom field on the job, so a write can use the name VWork already has. */
+export async function listVworkCustomFields(
+  account: string,
+  vworkJobId: string,
+): Promise<{ name: string; type: string; pickListId: string | null }[]> {
+  const ready = readyAccount(account);
+  const url = new URL(`${apiBase()}/api/v5/jobs/${encodeURIComponent(vworkJobId)}.xml`);
+  url.searchParams.set('api_key', ready.apiKey);
+  const res = await fetch(url, { headers: { 'Accept-Encoding': 'gzip' }, cache: 'no-store' });
+  const xml = await res.text();
+  if (!res.ok) throw new Error(vworkFailure(res.status, xml));
+  const root = parseXmlElement(xml);
+  const job = root.name === 'job' ? root : root.children.find((child) => child.name === 'job');
+  const wrap = job?.children.find((child) => child.name === 'custom_fields');
+  const fields = wrap?.children.filter((child) => child.name === 'custom_field') ?? [];
+  const listed: { name: string; type: string; pickListId: string | null }[] = [];
+  for (const field of fields) {
+    const name = childText(field, 'name');
+    if (!name) continue;
+    const type = (childText(field, 'type') ?? 'text').trim().toLowerCase().replace(/\s+/g, '_') || 'text';
+    listed.push({ name, type, pickListId: childText(field, 'pick_list_id') });
+  }
+  return listed;
 }
 
 export type VworkCustomFieldWrite = {

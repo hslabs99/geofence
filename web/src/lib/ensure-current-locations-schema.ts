@@ -5,7 +5,10 @@ let imeiBackfilled = false;
 
 /** Creates tbl_current_locations if missing. Safe to call repeatedly. */
 export async function ensureCurrentLocationsSchema(): Promise<void> {
-  if (ensured && imeiBackfilled) return;
+  if (ensured && imeiBackfilled) {
+    await execute(`ALTER TABLE tbl_current_locations ADD COLUMN IF NOT EXISTS battery text`);
+    return;
+  }
   await execute(`
     CREATE TABLE IF NOT EXISTS tbl_current_locations (
       id           serial PRIMARY KEY,
@@ -20,6 +23,7 @@ export async function ensureCurrentLocationsSchema(): Promise<void> {
   await execute(`ALTER TABLE tbl_current_locations ADD COLUMN IF NOT EXISTS softfencename text`);
   await execute(`ALTER TABLE tbl_current_locations ADD COLUMN IF NOT EXISTS imei text`);
   await execute(`ALTER TABLE tbl_current_locations ADD COLUMN IF NOT EXISTS gpstime_nz timestamp`);
+  await execute(`ALTER TABLE tbl_current_locations ADD COLUMN IF NOT EXISTS battery text`);
   try {
     await execute(`
       UPDATE tbl_current_locations c

@@ -24,6 +24,7 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
     const session = readStoredUserType();
     const onLogin = pathname === '/login';
     const onDriverLogin = pathname === '/driver';
+    const onDriverInstall = pathname === '/driver/install';
     const onDriverApp = isDriverAppPath(pathname);
     const onDbSwitch = pathname === '/db-switch';
     const onResolve = pathname === '/resolve-mappings' || pathname.startsWith('/resolve-mappings/');
@@ -40,7 +41,7 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
       window.location.replace(DRIVER_HOME);
       return;
     }
-    if (!session && onDriverApp && !onDriverLogin) {
+    if (!session && onDriverApp && !onDriverLogin && !onDriverInstall) {
       window.location.replace('/driver');
       return;
     }

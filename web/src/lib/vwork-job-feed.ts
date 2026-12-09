@@ -156,6 +156,16 @@ async function fillGroupName(jobId: string, groupName: string | null): Promise<v
   );
 }
 
+async function storeCustomFields(jobId: string, customFields: string | null): Promise<void> {
+  if (!customFields) return;
+  await execute(
+    `UPDATE vwork_job_feed
+     SET custom_fields = $2
+     WHERE job_id = $1 AND custom_fields IS DISTINCT FROM $2`,
+    [jobId, customFields],
+  );
+}
+
 async function insertFeedRow(row: VworkFeedRow, fetchedAt: string, account: VworkAccountId): Promise<void> {
   const columns = ['account', ...INSERT_COLUMNS];
   const values = columns.map((column) => {
@@ -205,6 +215,7 @@ export async function checkVworkJobFeed(lookbackDays: number): Promise<{
         job.group_name = groupNamesForIds(job.groups, groupList.groups);
         if (inJobs.has(job.job_id) || inFeed.has(job.job_id)) {
           await fillGroupName(job.job_id, job.group_name);
+          if (inFeed.has(job.job_id)) await storeCustomFields(job.job_id, job.custom_fields);
           continue;
         }
         await insertFeedRow(job, fetchedAt, account.id);

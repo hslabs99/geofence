@@ -1,10 +1,14 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import DriverAdditionalQuestions from '@/components/admin/DriverAdditionalQuestions';
+import DriverCustomFields from '@/components/admin/DriverCustomFields';
 import DriverDiversionSetup from '@/components/admin/DriverDiversionSetup';
 import GateSpeechPanel from '@/components/admin/GateSpeechPanel';
 import StaffOnlyGate from '@/components/StaffOnlyGate';
+import { staffActorPayload } from '@/lib/staff-session';
 import DriverAppPreview from '@/components/driver/DriverAppPreview';
+import { DismissedJobs } from '@/components/driver/DismissedJobs';
 import { DriverLookup } from '@/components/driver/DriverLookup';
 import { JobQueueIssues } from '@/components/driver/JobQueueIssues';
 import RealTimeJobs from '@/components/driver/RealTimeJobs';
@@ -119,8 +123,13 @@ function DriverVisibilityPageContent() {
   const [pendingDelete, setPendingDelete] = useState<DriverJobRow | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [tab, setTab] = useState<'queue' | 'issues' | 'drivers' | 'live' | 'app' | 'app-settings'>('queue');
+  const [pendingReset, setPendingReset] = useState<DriverJobRow | null>(null);
+  const [resetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [tab, setTab] = useState<'queue' | 'blocked' | 'issues' | 'drivers' | 'live' | 'app' | 'app-settings'>('queue');
+  const [settingsSection, setSettingsSection] = useState<'diversions' | 'notifications' | 'questions' | 'fields'>('diversions');
   const [issueCount, setIssueCount] = useState(0);
+  const [blockedCount, setBlockedCount] = useState(0);
   const [driversMissing, setDriversMissing] = useState(0);
 
   useEffect(() => {
@@ -139,6 +148,20 @@ function DriverVisibilityPageContent() {
     return () => {
       cancelled = true;
       clearInterval(timer);
+    };
+  }, [listVersion]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/driver-jobs/dismissed', { cache: 'no-store' })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok || cancelled) return;
+        setBlockedCount(Array.isArray(data?.rows) ? data.rows.length : 0);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
     };
   }, [listVersion]);
 
@@ -272,6 +295,17 @@ function DriverVisibilityPageContent() {
     setPendingDelete(row);
   }
 
+  function askReset(row: DriverJobRow) {
+    setResetError(null);
+    setPendingReset(row);
+  }
+
+  function closeReset() {
+    if (resetting) return;
+    setPendingReset(null);
+    setResetError(null);
+  }
+
   function closeDelete() {
     if (deleting) return;
     setPendingDelete(null);
@@ -289,13 +323,61 @@ function DriverVisibilityPageContent() {
     return () => window.removeEventListener('keydown', onKey);
   }, [pendingDelete, deleting]);
 
-  async function confirmDelete() {
+  useEffect(() => {
+    if (!pendingReset || resetting) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      setPendingReset(null);
+      setResetError(null);
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [pendingReset, resetting]);
+
+  async function confirmReset() {
+    if (!pendingReset || resetting) return;
+    setResetting(true);
+    setResetError(null);
+    try {
+      const resetId = pendingReset.id;
+      const actor = staffActorPayload();
+      const res = await fetch(`/api/driver-jobs/${resetId}/reset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(actor ? { control: true, actor } : {}),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error ?? res.statusText);
+      setRows((current) =>
+        current.map((row) =>
+          row.id === resetId
+            ? {
+                ...row,
+                step_1_click: null,
+                step_2_click: null,
+                step_3_click: null,
+                step_4_click: null,
+                step_5_click: null,
+              }
+            : row,
+        ),
+      );
+      setPendingReset(null);
+      setListVersion((n) => n + 1);
+    } catch (err) {
+      setResetError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setResetting(false);
+    }
+  }
+
+  async function confirmDelete(reimport: boolean) {
     if (!pendingDelete || deleting) return;
     setDeleting(true);
     setDeleteError(null);
     try {
       const deletedId = pendingDelete.id;
-      const res = await fetch(`/api/driver-jobs/${deletedId}`, { method: 'DELETE' });
+      const res = await fetch(`/api/driver-jobs/${deletedId}?reimport=${reimport ? '1' : '0'}`, { method: 'DELETE' });
       const data = await res.json();
       if (!res.ok || data?.ok !== true) throw new Error(data?.error ?? res.statusText);
       if (editingId === deletedId) {
@@ -372,16 +454,17 @@ function DriverVisibilityPageContent() {
       <div className="mb-4">
         <h1 className="text-2xl font-semibold text-zinc-900 dark:text-zinc-100">Driver Visibility</h1>
         <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-          Job Queue lists and edits jobs. Job Queue Issues is where a VWork winery, vineyard, or driver name still needs one match. Drivers lists the driver users and the TrackSolid IMEI for each driver ID. Real Time Jobs shows every job on the same step track the driver sees, and keeps a finished job on the list for the debrief. Driver app logins opens the same phone app used at /driver, as the driver you select. Driver app settings holds the diversion reasons and the gate speech and chimes.
+          Job Queue lists and edits jobs. Delete can hold a job id out of the queue, or leave it free for VWork to copy back. Blocked jobs lists the held ids. Job Queue Issues is where a VWork winery, vineyard, or driver name still needs one match. Trucks holds each truck ID, where it is, its battery, the TrackSolid IMEI, and the registrations. The name and phone on that row are the truck's contact. Data is the truck record. Analytics hides those columns and shows last login, the queue, and jobs finished today, yesterday, and over the last 7 and 30 days. The phone link on that tab is opened on the truck's phone. Real Time Jobs shows every job on the same step track the driver sees, and keeps a finished job on the list for the debrief. Driver app logins opens the same phone app used at /driver, as the truck you select. Driver app settings holds diversions, notifications, the extra questions a template asks above step 0, and the custom fields a job already carries.
         </p>
       </div>
 
-      <div className="mb-4 flex gap-2 border-b border-zinc-200 dark:border-zinc-700">
+      <div className="mb-4 flex flex-wrap gap-2 border-b border-zinc-200 dark:border-zinc-700">
         {(
           [
             ['queue', 'Job Queue'],
+            ['blocked', blockedCount > 0 ? `Blocked jobs (${blockedCount})` : 'Blocked jobs'],
             ['issues', issueCount > 0 ? `Job Queue Issues (${issueCount})` : 'Job Queue Issues'],
-            ['drivers', driversMissing > 0 ? `Drivers (${driversMissing})` : 'Drivers'],
+            ['drivers', driversMissing > 0 ? `Trucks (${driversMissing})` : 'Trucks'],
             ['live', 'Real Time Jobs'],
             ['app', 'Driver app logins'],
             ['app-settings', 'Driver app settings'],
@@ -407,6 +490,13 @@ function DriverVisibilityPageContent() {
         ))}
       </div>
 
+      {tab === 'blocked' && (
+        <DismissedJobs
+          onChange={setBlockedCount}
+          onAllowed={() => setListVersion((version) => version + 1)}
+        />
+      )}
+
       {tab === 'issues' && (
         <JobQueueIssues
           showMailConfig
@@ -422,8 +512,39 @@ function DriverVisibilityPageContent() {
       {tab === 'app-settings' && (
         <section>
           <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Driver app settings</h2>
-          <DriverDiversionSetup />
-          <GateSpeechPanel />
+          <div className="mt-3 flex gap-2 border-b border-zinc-200 dark:border-zinc-700">
+            {(
+              [
+                ['diversions', 'Diversions'],
+                ['notifications', 'Notifications'],
+                ['questions', 'Additional questions'],
+                ['fields', 'Custom fields'],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setSettingsSection(id)}
+                className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium ${
+                  settingsSection === id
+                    ? 'border-zinc-900 text-zinc-900 dark:border-zinc-100 dark:text-zinc-100'
+                    : 'border-transparent text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {settingsSection === 'diversions' && <DriverDiversionSetup />}
+          {settingsSection === 'notifications' && (
+            <div>
+              <p className="mt-3 text-sm font-medium text-zinc-900 dark:text-zinc-100">Notifications</p>
+              <p className="mt-0.5 text-xs text-zinc-500">Chimes and the gate speech the phone plays at a fence.</p>
+              <GateSpeechPanel />
+            </div>
+          )}
+          {settingsSection === 'questions' && <DriverAdditionalQuestions />}
+          {settingsSection === 'fields' && <DriverCustomFields />}
         </section>
       )}
 
@@ -466,13 +587,13 @@ function DriverVisibilityPageContent() {
             </select>
           </div>
           <div>
-            <label className="mb-0.5 block text-[11px] font-medium text-zinc-500 dark:text-zinc-400">Driver</label>
+            <label className="mb-0.5 block text-[11px] font-medium text-zinc-500 dark:text-zinc-400">Truck/Worker</label>
             <select
               value={jobForm.driver}
               onChange={(e) => setJobForm((f) => ({ ...f, driver: e.target.value }))}
               className={selectCls}
             >
-              <option value="">Select driver</option>
+              <option value="">Select truck/worker</option>
               {driverOptions.map((driver) => (
                 <option key={driver.value} value={driver.value}>
                   {driver.label}
@@ -580,7 +701,7 @@ function DriverVisibilityPageContent() {
         </div>
         <div className="flex flex-wrap items-end gap-3">
           <div>
-            <label className="mb-0.5 block text-[11px] font-medium text-zinc-500 dark:text-zinc-400">Driver</label>
+            <label className="mb-0.5 block text-[11px] font-medium text-zinc-500 dark:text-zinc-400">Truck/Worker</label>
             <select value={filterDriver} onChange={(e) => setFilterDriver(e.target.value)} className={selectCls}>
               <option value="">All</option>
               {drivers.map((name) => (
@@ -629,13 +750,7 @@ function DriverVisibilityPageContent() {
                   Status
                 </th>
                 <th className="border-r border-zinc-200 px-2 py-2 text-xs font-medium text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
-                  Truck ID
-                </th>
-                <th className="border-r border-zinc-200 px-2 py-2 text-xs font-medium text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
-                  IMEI
-                </th>
-                <th className="border-r border-zinc-200 px-2 py-2 text-xs font-medium text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
-                  Driver
+                  Truck/Worker
                 </th>
                 <th className="border-r border-zinc-200 px-2 py-2 text-xs font-medium text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
                   Planned start
@@ -651,6 +766,12 @@ function DriverVisibilityPageContent() {
                 </th>
                 <th className="border-r border-zinc-200 px-2 py-2 text-xs font-medium text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
                   Vineyard geofence
+                </th>
+                <th className="border-r border-zinc-200 px-2 py-2 text-xs font-medium text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
+                  Device name
+                </th>
+                <th className="border-r border-zinc-200 px-2 py-2 text-xs font-medium text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
+                  IMEI
                 </th>
                 <th className="px-2 py-2 text-xs font-medium text-zinc-500 dark:text-zinc-400" />
               </tr>
@@ -678,12 +799,6 @@ function DriverVisibilityPageContent() {
                       <div className="text-[11px] text-zinc-500 dark:text-zinc-400">{STAGE_NAME[jobStage(row)]}</div>
                     </td>
                     <td className="border-r border-zinc-100 px-2 py-1.5 text-zinc-800 dark:border-zinc-800 dark:text-zinc-200">
-                      {cell(row.truck_id)}
-                    </td>
-                    <td className="border-r border-zinc-100 px-2 py-1.5 font-mono text-zinc-800 dark:border-zinc-800 dark:text-zinc-200">
-                      {cell(row.imei)}
-                    </td>
-                    <td className="border-r border-zinc-100 px-2 py-1.5 text-zinc-800 dark:border-zinc-800 dark:text-zinc-200">
                       {cell(row.driver)}
                     </td>
                     <td className="border-r border-zinc-100 px-2 py-1.5 font-mono text-zinc-800 dark:border-zinc-800 dark:text-zinc-200">
@@ -701,6 +816,12 @@ function DriverVisibilityPageContent() {
                     <td className="border-r border-zinc-100 px-2 py-1.5 text-zinc-800 dark:border-zinc-800 dark:text-zinc-200">
                       {cell(row.vineyard_geo_fence)}
                     </td>
+                    <td className="border-r border-zinc-100 px-2 py-1.5 text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+                      {cell(row.truck_id)}
+                    </td>
+                    <td className="border-r border-zinc-100 px-2 py-1.5 font-mono text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+                      {cell(row.imei)}
+                    </td>
                     <td className="px-2 py-1.5">
                       <div className="flex items-center gap-2">
                         <button
@@ -709,6 +830,13 @@ function DriverVisibilityPageContent() {
                           className="font-medium text-blue-700 hover:underline dark:text-blue-300"
                         >
                           Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => askReset(row)}
+                          className="font-medium text-zinc-700 hover:underline dark:text-zinc-200"
+                        >
+                          Reset
                         </button>
                         <button
                           type="button"
@@ -733,6 +861,61 @@ function DriverVisibilityPageContent() {
         {loading ? '…' : `${rows.length} job${rows.length === 1 ? '' : 's'}`}
       </p>
 
+      {pendingReset && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reset-job-title"
+        >
+          <div className="w-full max-w-lg rounded-lg bg-white p-5 shadow-xl dark:bg-zinc-900">
+            <h2 id="reset-job-title" className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">
+              Reset this job?
+            </h2>
+            <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-300">
+              This clears every stage and the job log so testing can start again. The job stays on the queue. Stage times already sent to VWork are cleared too.
+            </p>
+            <dl className="mt-4 grid grid-cols-[9rem_1fr] gap-x-3 gap-y-1 rounded border border-zinc-200 bg-zinc-50 p-3 text-sm dark:border-zinc-700 dark:bg-zinc-800">
+              {(
+                [
+                  ['Job ID', pendingReset.job_id],
+                  ['Truck/Worker', pendingReset.driver],
+                  ['Status', `Stage ${jobStage(pendingReset)}`],
+                  ['Planned start', pendingReset.planned_start_time],
+                  ['Winery', pendingReset.winery_name],
+                  ['Vineyard', pendingReset.vineyard_name],
+                ] as const
+              ).map(([label, value]) => (
+                <div key={label} className="contents">
+                  <dt className="text-zinc-500 dark:text-zinc-400">{label}</dt>
+                  <dd className="font-medium text-zinc-900 dark:text-zinc-100">{cell(value)}</dd>
+                </div>
+              ))}
+            </dl>
+            {resetError && <p className="mt-2 text-sm text-red-600 dark:text-red-400">{resetError}</p>}
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={resetting}
+                onClick={closeReset}
+                className="rounded border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-600"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={resetting}
+                autoFocus
+                onClick={() => void confirmReset()}
+                className="rounded bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900"
+              >
+                {resetting ? 'Resetting…' : 'Reset job'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {pendingDelete && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
@@ -745,7 +928,7 @@ function DriverVisibilityPageContent() {
               Delete this job?
             </h2>
             <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-300">
-              This removes the job below from the queue, including its step log and diversions.
+              This removes the job below from the queue, including its step log and diversions. Block reimport keeps that job id off the queue. Allow reimport leaves it free for VWork to copy back while the job is still open.
             </p>
             <dl className="mt-4 grid grid-cols-[9rem_1fr] gap-x-3 gap-y-1 rounded border border-zinc-200 bg-zinc-50 p-3 text-sm dark:border-zinc-700 dark:bg-zinc-800">
               {(
@@ -754,14 +937,14 @@ function DriverVisibilityPageContent() {
                   ['Group', pendingDelete.group_name],
                   ['Account', pendingDelete.vwork_account === 'delegat' ? 'Delegat' : pendingDelete.vwork_account === 'others' ? 'Others' : null],
                   ['Job ID', pendingDelete.job_id],
-                  ['Truck ID', pendingDelete.truck_id],
-                  ['IMEI', pendingDelete.imei],
-                  ['Driver', pendingDelete.driver],
+                  ['Truck/Worker', pendingDelete.driver],
                   ['Planned start', pendingDelete.planned_start_time],
                   ['Winery', pendingDelete.winery_name],
                   ['Vineyard', pendingDelete.vineyard_name],
                   ['Winery geofence', pendingDelete.winery_geo_fence],
                   ['Vineyard geofence', pendingDelete.vineyard_geo_fence],
+                  ['Device name', pendingDelete.truck_id],
+                  ['IMEI', pendingDelete.imei],
                 ] as const
               ).map(([label, value]) => (
                 <div key={label} className="contents">
@@ -783,11 +966,19 @@ function DriverVisibilityPageContent() {
               <button
                 type="button"
                 disabled={deleting}
+                onClick={() => void confirmDelete(true)}
+                className="rounded border border-red-300 px-3 py-1.5 text-sm font-medium text-red-700 disabled:opacity-40 dark:border-red-800 dark:text-red-300"
+              >
+                {deleting ? 'Deleting…' : 'Delete and allow reimport'}
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
                 autoFocus
-                onClick={() => void confirmDelete()}
+                onClick={() => void confirmDelete(false)}
                 className="rounded bg-red-600 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-40"
               >
-                {deleting ? 'Deleting…' : 'Delete job'}
+                {deleting ? 'Deleting…' : 'Delete and block reimport'}
               </button>
             </div>
           </div>

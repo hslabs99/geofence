@@ -3,6 +3,7 @@ import { getClient, query } from '@/lib/db';
 import { ensureTblDriverJobsSchema } from '@/lib/ensure-tbl-driver-jobs-schema';
 import { clearDismissedDriverJob, ensureDriverJobDismissedSchema } from '@/lib/driver-job-dismiss';
 import { driverJobWriteFromBody } from '@/lib/driver-job-fields';
+import { customFieldNamesFor, enabledCustomFieldIndex } from '@/lib/driver-custom-field-display';
 import { DRIVER_JOB_COLUMNS, type DriverJob } from '@/lib/driver-jobs';
 import { loadCurrentLocationSettings } from '@/lib/current-location-poll';
 
@@ -118,8 +119,14 @@ export async function GET(request: Request) {
       loadCurrentLocationSettings(),
     ]);
 
+    const fieldIndex = await enabledCustomFieldIndex();
+    const listed = rows.map((row) => ({
+      ...row,
+      customFieldNames: customFieldNamesFor(fieldIndex, row.vwork_account, row.template),
+    }));
+
     return NextResponse.json({
-      rows,
+      rows: listed,
       total: rows.length,
       drivers: rowsToSortedDistinct(driverRows),
       driverUsers: driverUsersFromRows(userDriverRows),

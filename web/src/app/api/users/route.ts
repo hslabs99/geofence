@@ -34,6 +34,7 @@ function mapUserRow(row: Record<string, unknown>): Record<string, unknown> & { u
   const safe = jsonSafe(row) as Record<string, unknown>;
   const raw = getRawUserType(safe);
   const userType = normalizeUserType(raw);
+  delete safe.login_password;
   return { ...safe, userType };
 }
 
@@ -76,14 +77,14 @@ export async function POST(request: Request) {
     const rego = uType === 'Driver' ? (truckRego?.trim() || null) : null;
     const hashed = await bcrypt.hash(password, 10);
     const rows = await query(
-      `INSERT INTO tbl_users (email, password, firstname, surname, phone, user_type, customer, truck_rego)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      `INSERT INTO tbl_users (email, password, login_password, firstname, surname, phone, user_type, customer, truck_rego)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        RETURNING *`,
-      [email.trim().toLowerCase(), hashed, firstname?.trim() || null, surname?.trim() || null, phone?.trim() || null, uType, cust, rego]
+      [email.trim().toLowerCase(), hashed, password, firstname?.trim() || null, surname?.trim() || null, phone?.trim() || null, uType, cust, rego]
     );
     const user = rows[0];
     if (!user) return NextResponse.json({ error: 'Insert failed' }, { status: 500 });
-    return NextResponse.json({ user: jsonSafe(user) });
+    return NextResponse.json({ user: mapUserRow(user as Record<string, unknown>) });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const code = (err as { code?: string }).code;
