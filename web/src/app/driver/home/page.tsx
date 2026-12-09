@@ -302,7 +302,7 @@ export default function DriverHomePage() {
           <DriverMoreMenu />
         </div>
 
-        <div className="flex items-end justify-between gap-4">
+        <div className="flex items-start justify-between gap-4">
           <h1 className="text-xl font-semibold leading-none text-ink">Job Queue</h1>
           <LocationServiceStatus variant="phone" inline look="queue" />
         </div>

@@ -125,7 +125,7 @@ export default function DriverAppPreview() {
       ) : (
         <DriverEmbedNav identity={driver} path={path} onPath={setPath} onSignOut={() => setDriverKey('')}>
           <div className="flex justify-center rounded-xl bg-[#d5dee6] p-4">
-            <div className={`relative flex flex-col overflow-hidden bg-[#f4f7f8] text-[#1c2430] shadow-[0_0_0_1px_rgba(15,23,42,0.06)] ${frame}`}>
+            <div data-driver-frame className={`relative flex flex-col overflow-hidden bg-[#f4f7f8] text-[#1c2430] shadow-[0_0_0_1px_rgba(15,23,42,0.06)] ${frame}`}>
               <LocationServiceStatus variant="phone" />
               <div className="flex min-h-0 flex-1 flex-col overflow-auto">
                 <Suspense fallback={<p className="px-5 pt-6 text-base text-[#667085]">Opening…</p>}>{screenFor(path)}</Suspense>

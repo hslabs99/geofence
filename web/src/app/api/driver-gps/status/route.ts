@@ -12,6 +12,7 @@ import { driverServiceStatus, ensureDriverServices } from '@/lib/ensure-backgrou
 import { locationAlertStatus, startLocationServiceChecker, stopLocationServiceChecker } from '@/lib/location-service-alerts';
 import { startVworkApiPoll, stopVworkApiPoll, vworkApiPollStatus } from '@/lib/vwork-api-poll';
 import { startVworkGateUpdates, stopVworkGateUpdates, vworkGateUpdateStatus } from '@/lib/vwork-gate-queue';
+import { driverPlaceForFences } from '@/lib/driver-fence-place';
 
 const SERVICE_IDS = ['locations', 'vwork', 'gates', 'alerts'] as const;
 type ServiceId = (typeof SERVICE_IDS)[number];
@@ -20,13 +21,15 @@ function isServiceId(value: string): value is ServiceId {
   return (SERVICE_IDS as readonly string[]).includes(value);
 }
 
-function picture(device: DriverGpsFreshness) {
+async function picture(device: DriverGpsFreshness) {
+  const place = await driverPlaceForFences(device.fence, device.softFence);
   const locations = currentLocationPollStatus();
   const vwork = vworkApiPollStatus();
   const gates = vworkGateUpdateStatus();
   const alerts = locationAlertStatus();
   return {
     device,
+    place,
     services: [
       {
         id: 'locations' as const,
@@ -103,7 +106,7 @@ async function runService(id: ServiceId, start: boolean): Promise<void> {
 export async function GET(request: Request) {
   try {
     const device = await deviceFor(request);
-    return NextResponse.json({ ok: true, ...picture(device) });
+    return NextResponse.json({ ok: true, ...(await picture(device)) });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: message }, { status: 500 });
@@ -135,7 +138,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Action must be read, refresh-devices, start-all, start, or stop.' }, { status: 400 });
     }
     const device = await deviceFor(request);
-    return NextResponse.json({ ok: true, queryNote, ...picture(device) });
+    return NextResponse.json({ ok: true, queryNote, ...(await picture(device)) });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: message }, { status: 500 });

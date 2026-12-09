@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useDriverNav } from '@/components/driver/driver-nav';
+import { whereText, type DriverPlace } from '@/lib/driver-place';
 
 type Device = {
   found: boolean;
@@ -38,6 +39,7 @@ type ServiceRow = {
 
 type Picture = {
   device: Device;
+  place?: DriverPlace | null;
   services: ServiceRow[];
   queryNote?: string | null;
   error?: string;
@@ -57,6 +59,12 @@ function returnLabel(fromJob: boolean, jobName: string): string {
   if (!jobName) return 'Return to Job';
   if (/^job\b/i.test(jobName)) return `Return to ${jobName}`;
   return `Return to Job ${jobName}`;
+}
+
+function mapHref(coordinates: string | null | undefined): string | null {
+  const match = coordinates?.trim().match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
+  if (!match) return null;
+  return `https://www.google.com/maps?q=${match[1]},${match[2]}`;
 }
 
 function fact(label: string, value: string | null | undefined, mono = false) {
@@ -155,6 +163,10 @@ export default function DriverGpsStatus() {
           : `This is the last stored read for this IMEI. It was read ${age}.`
       : 'There is no stored read for this IMEI.';
   const readAt = device?.gpstimeNz?.trim() || device?.gpstime?.trim() || null;
+  const place = picture?.place ?? null;
+  const where = place ? whereText(place) : device?.location?.trim() || null;
+  const address = place && device?.location?.trim() && device.location.trim() !== where ? device.location.trim() : null;
+  const map = mapHref(device?.coordinates);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(0.75rem,env(safe-area-inset-top))]">
@@ -179,7 +191,18 @@ export default function DriverGpsStatus() {
         {fact('Device GPS time', device?.gpstime, true)}
         {fact('Fetched', device?.polltime, true)}
         {fact('Battery', device?.battery)}
-        {fact('Where', device?.location)}
+        <div className={`flex items-start justify-between gap-4 py-2.5 ${device?.deviceName && device.deviceName !== device.vworkWorker ? 'border-b border-[#e4e7ec]' : ''}`}>
+          <span className="shrink-0 text-sm text-[#667085]">Where</span>
+          <span className="min-w-0 text-right text-sm font-medium text-[#1c2430]">
+            <span className="block break-words">{where || '—'}</span>
+            {address ? <span className="mt-0.5 block break-words text-[#667085]">{address}</span> : null}
+            {map ? (
+              <a href={map} target="_blank" rel="noopener noreferrer" className="mt-0.5 inline-block font-semibold text-[#175cd3]">
+                Map
+              </a>
+            ) : null}
+          </span>
+        </div>
         {device?.deviceName && device.deviceName !== device.vworkWorker ? fact('Device name', device.deviceName) : null}
       </div>
       {device?.note?.trim() ? <p className="mt-3 text-sm leading-snug text-[#667085]">{device.note}</p> : null}

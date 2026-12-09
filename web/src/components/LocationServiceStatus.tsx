@@ -5,7 +5,9 @@ import { usePathname } from 'next/navigation';
 import { useDriverNavOptional } from '@/components/driver/driver-nav';
 import { nzClockLabel, useLocationAge } from '@/components/driver/useLocationAge';
 import { GEODATA_USER_STORAGE_KEY } from '@/contexts/ViewModeContext';
+import { DriverPlaceBadge, DriverPlacePanel, useDriverPlaceWatch } from '@/components/driver/DriverPlaceBadge';
 import { driverReadRemainSec, driverReadWaitMs } from '@/lib/driver-read-schedule';
+import type { DriverPlace } from '@/lib/driver-place';
 
 type Row = {
   id: number;
@@ -35,6 +37,8 @@ type Status = {
   deviceNote?: string | null;
   truck: Row | null;
   latest: Row | null;
+  place?: DriverPlace | null;
+  jobRunning?: boolean;
   error?: string;
 };
 
@@ -194,6 +198,15 @@ export default function LocationServiceStatus({
     return () => clearInterval(id);
   }, [idle, variant]);
 
+  const who = (login.email || login.name || login.truck).trim();
+  const placeWatch = useDriverPlaceWatch({
+    enabled: variant === 'phone' && !idle,
+    who,
+    place: status?.place ?? null,
+    jobRunning: status?.jobRunning === true,
+  });
+  const readAt = status?.truck?.gpstime_nz || status?.truck?.gpstime || null;
+
   if (idle) return null;
 
   const running = status?.running === true;
@@ -221,7 +234,8 @@ export default function LocationServiceStatus({
   fillRef.current = fill;
   const button =
     variant === 'phone' && look === 'queue' ? (
-      <div className="flex w-28 shrink-0 flex-col gap-1">
+      <div className="flex max-w-[46%] shrink-0 flex-col items-end gap-1">
+        <div className="flex w-28 flex-col gap-1">
         <p className="text-right font-mono text-[11px] leading-none tabular-nums text-ink" title={deviceTitle || undefined}>
           <span className="text-muted">GPS </span>
           {gpsLabel}
@@ -253,9 +267,17 @@ export default function LocationServiceStatus({
             />
           </span>
         </button>
+        </div>
+        <DriverPlaceBadge
+          place={status?.place ?? null}
+          flashing={placeWatch.flashing}
+          alignEnd
+          onClick={placeWatch.openDetail}
+        />
       </div>
     ) : variant === 'phone' ? (
-      <div className={`flex w-[5.5rem] shrink-0 flex-col ${alignStart ? 'items-start' : 'items-end'}`}>
+      <div className={`flex max-w-[46%] shrink-0 flex-col gap-1 ${alignStart ? 'items-start' : 'items-end'}`}>
+        <div className="flex w-[5.5rem] flex-col">
         <button
           type="button"
           onClick={() => setOpen(true)}
@@ -282,6 +304,13 @@ export default function LocationServiceStatus({
         <p className="mt-0.5 text-[11px] font-medium tabular-nums leading-none text-[#667085]" title={deviceTitle || undefined}>
           ({gpsLabel})
         </p>
+        </div>
+        <DriverPlaceBadge
+          place={status?.place ?? null}
+          flashing={placeWatch.flashing}
+          alignEnd={!alignStart}
+          onClick={placeWatch.openDetail}
+        />
       </div>
     ) : (
       <button
@@ -346,6 +375,15 @@ export default function LocationServiceStatus({
       <>
         {inline ? button : <div className="flex justify-end px-3 pt-[max(0.4rem,env(safe-area-inset-top))]">{button}</div>}
         {panel}
+        {placeWatch.open ? (
+          <DriverPlacePanel
+            place={status?.place ?? null}
+            alert={placeWatch.alert}
+            jobRunning={status?.jobRunning === true}
+            readAt={readAt}
+            onClose={() => placeWatch.setOpen(false)}
+          />
+        ) : null}
       </>
     );
   }

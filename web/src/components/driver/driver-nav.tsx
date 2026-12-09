@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { GEODATA_USER_STORAGE_KEY } from '@/contexts/ViewModeContext';
+import { clearAllDriverPlaceMemory } from '@/lib/driver-place';
 
 export type DriverIdentity = {
   driverName: string;
@@ -92,6 +93,7 @@ export function DriverRouteNav({ children }: { children: React.ReactNode }) {
         localStorage.removeItem(GEODATA_USER_STORAGE_KEY);
         try {
           sessionStorage.removeItem(DRIVER_GPS_GATE_KEY);
+          clearAllDriverPlaceMemory();
         } catch {
           /* the next login checks GPS again */
         }
