@@ -75,6 +75,7 @@ async function deviceFor(request: Request): Promise<DriverGpsFreshness> {
     email: url.searchParams.get('email'),
     driverName: url.searchParams.get('name'),
     truckRego: url.searchParams.get('truck'),
+    jobId: url.searchParams.get('job'),
   });
 }
 
@@ -112,7 +113,6 @@ export async function GET(request: Request) {
 /** POST: read the fleet once, refresh device names, or start and stop a service. */
 export async function POST(request: Request) {
   try {
-    const url = new URL(request.url);
     const body = (await request.json().catch(() => ({}))) as { action?: string; service?: string };
     const action = (body.action ?? '').trim();
     let queryNote: string | null = null;
@@ -134,11 +134,7 @@ export async function POST(request: Request) {
     } else {
       return NextResponse.json({ error: 'Action must be read, refresh-devices, start-all, start, or stop.' }, { status: 400 });
     }
-    const device = await driverGpsFreshness({
-      email: url.searchParams.get('email'),
-      driverName: url.searchParams.get('name'),
-      truckRego: url.searchParams.get('truck'),
-    });
+    const device = await deviceFor(request);
     return NextResponse.json({ ok: true, queryNote, ...picture(device) });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

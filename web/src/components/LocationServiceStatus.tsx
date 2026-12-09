@@ -110,7 +110,7 @@ export default function LocationServiceStatus({
       ? status?.truck?.gpstime_nz || status?.truck?.gpstime || null
       : status?.truck?.gpstime_nz || status?.latest?.gpstime_nz || null;
 
-  const hidden = variant === 'phone' && (pathname === '/driver' || pathname === '/driver/install');
+  const hidden = variant === 'phone' && (pathname === '/driver' || pathname === '/driver/install' || pathname === '/driver/gps');
   const onJob = /^\/driver\/job\//.test(pathname);
   const onJobsList = pathname === '/driver/home';
   const idle = hidden || (variant === 'phone' && !inline && (onJob || onJobsList));

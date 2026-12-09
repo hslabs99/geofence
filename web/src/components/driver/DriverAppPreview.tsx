@@ -1,9 +1,10 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import LocationServiceStatus from '@/components/LocationServiceStatus';
 import { DriverEmbedNav, type DriverIdentity } from '@/components/driver/driver-nav';
 import DriverHomePage from '@/app/driver/home/page';
+import DriverGpsStatus from '@/components/driver/DriverGpsStatus';
 import DriverJobScreen from '@/components/driver/DriverJobScreen';
 import DriverLocationsPage from '@/app/driver/locations/page';
 import DriverMapScreen from '@/components/driver/DriverMapScreen';
@@ -15,6 +16,7 @@ function screenFor(path: string) {
   const pathname = splitAt === -1 ? path : path.slice(0, splitAt);
   const params = new URLSearchParams(splitAt === -1 ? '' : path.slice(splitAt + 1));
   if (pathname === '/locations') return <DriverLocationsPage />;
+  if (pathname === '/gps') return <DriverGpsStatus />;
   if (pathname === '/map') {
     return (
       <DriverMapScreen
@@ -125,7 +127,9 @@ export default function DriverAppPreview() {
           <div className="flex justify-center rounded-xl bg-[#d5dee6] p-4">
             <div className={`relative flex flex-col overflow-hidden bg-[#f4f7f8] text-[#1c2430] shadow-[0_0_0_1px_rgba(15,23,42,0.06)] ${frame}`}>
               <LocationServiceStatus variant="phone" />
-              <div className="flex min-h-0 flex-1 flex-col overflow-auto">{screenFor(path)}</div>
+              <div className="flex min-h-0 flex-1 flex-col overflow-auto">
+                <Suspense fallback={<p className="px-5 pt-6 text-base text-[#667085]">Opening…</p>}>{screenFor(path)}</Suspense>
+              </div>
             </div>
           </div>
         </DriverEmbedNav>

@@ -632,7 +632,11 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
                     type="button"
                     onClick={() => {
                       setMenuOpen(false);
-                      nav.push('/gps');
+                      const jobName = job?.job_id?.trim() || '';
+                      const jobKey = job?.id != null ? String(job.id) : id;
+                      const gps = new URLSearchParams({ from: 'job', id: jobKey });
+                      if (jobName) gps.set('job', jobName);
+                      nav.push(`/gps?${gps.toString()}`);
                     }}
                     className="block w-full px-4 py-3 text-left text-base text-[#1c2430]"
                   >

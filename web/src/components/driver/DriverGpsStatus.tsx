@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { useDriverNav } from '@/components/driver/driver-nav';
 
 type Device = {
@@ -21,6 +22,7 @@ type Device = {
   driverName: string | null;
   email: string | null;
   truckRego: string | null;
+  vworkWorker: string | null;
   note: string | null;
 };
 
@@ -50,6 +52,13 @@ function ageLabel(seconds: number): string {
   return `${hours} hour${hours === 1 ? '' : 's'} ago`;
 }
 
+function returnLabel(fromJob: boolean, jobName: string): string {
+  if (!fromJob) return 'Return to Job Queue';
+  if (!jobName) return 'Return to Job';
+  if (/^job\b/i.test(jobName)) return `Return to ${jobName}`;
+  return `Return to Job ${jobName}`;
+}
+
 function fact(label: string, value: string | null | undefined, mono = false) {
   return (
     <div key={label} className="flex items-baseline justify-between gap-4 border-b border-[#e4e7ec] py-2.5 last:border-b-0">
@@ -63,19 +72,31 @@ function fact(label: string, value: string | null | undefined, mono = false) {
 
 export default function DriverGpsStatus() {
   const nav = useDriverNav();
+  const routeSearch = useSearchParams();
+  const origin = new URLSearchParams(nav.search || routeSearch.toString());
+  const fromJob = origin.get('from') === 'job';
+  const jobName = origin.get('job')?.trim() || '';
+  const jobKey = origin.get('id')?.trim() || '';
+  const backLabel = returnLabel(fromJob, jobName || jobKey);
   const [picture, setPicture] = useState<Picture | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const leave = useCallback(() => {
+    if (fromJob && jobKey) nav.push(`/job/${encodeURIComponent(jobKey)}`);
+    else nav.push('/home');
+  }, [fromJob, jobKey, nav]);
 
   const query = useCallback(() => {
     const params = new URLSearchParams();
     if (nav.email) params.set('email', nav.email);
     if (nav.driverName) params.set('name', nav.driverName);
     if (nav.truckRego) params.set('truck', nav.truckRego);
+    if (jobKey) params.set('job', jobKey);
     const qs = params.toString();
     return qs ? `?${qs}` : '';
-  }, [nav.driverName, nav.email, nav.truckRego]);
+  }, [jobKey, nav.driverName, nav.email, nav.truckRego]);
 
   const load = useCallback(async () => {
     const res = await fetch(`/api/driver-gps/status${query()}`, { cache: 'no-store' });
@@ -122,37 +143,46 @@ export default function DriverGpsStatus() {
 
   const device = picture?.device ?? null;
   const age = device?.ageSeconds != null ? ageLabel(device.ageSeconds) : null;
-  const reading = !device ? '—' : device.found ? (device.fresh ? 'Yes, current' : 'Yes, stored') : 'No';
+  const readLine = !device
+    ? loading
+      ? 'Checking the stored reading.'
+      : '—'
+    : device.found
+      ? device.fresh
+        ? 'This is the last stored read for this IMEI, and it is current.'
+        : device.ageSeconds == null
+          ? 'This is the last stored read for this IMEI. Its age is not known yet.'
+          : `This is the last stored read for this IMEI. It was read ${age}.`
+      : 'There is no stored read for this IMEI.';
+  const readAt = device?.gpstimeNz?.trim() || device?.gpstime?.trim() || null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(0.75rem,env(safe-area-inset-top))]">
-      <button type="button" onClick={() => window.history.back()} className="self-start text-base font-medium text-[#175cd3]">
-        Back
+      <button type="button" onClick={leave} className="self-start text-base font-medium text-[#175cd3]">
+        {backLabel}
       </button>
       <p className="mt-3 text-sm font-semibold uppercase tracking-[0.18em] text-[#1f9d55]">Driver</p>
       <h1 className="mt-1 text-3xl font-semibold tracking-tight text-[#1c2430]">GPS status</h1>
-      <p className="mt-2 text-base leading-snug text-[#667085]">
-        {device?.note?.trim() || (loading ? 'Reading this truck’s IMEI.' : 'The login IMEI and the services that fetch it.')}
-      </p>
       {error ? <p className="mt-3 text-base text-[#b42318]">{error}</p> : null}
       {picture?.queryNote ? <p className="mt-3 text-base text-[#1c2430]">{picture.queryNote}</p> : null}
 
       <div className="mt-4 rounded-2xl bg-white px-4">
-        {fact('Truck', device?.driverName)}
-        {fact('Login', device?.email)}
-        {fact('Plate', device?.truckRego)}
+        {fact('Driver', device?.driverName || nav.driverName)}
+        {fact('VWork truck worker', device?.vworkWorker)}
         {fact('IMEI', device?.imei, true)}
-        {fact('Device', device?.deviceName || device?.truckId)}
-        {fact('Reading', loading && !device ? 'Checking' : reading)}
-        {fact('Battery', device?.battery)}
-        {fact('Last GPS', device?.gpstime, true)}
-        {fact('New Zealand', device?.gpstimeNz ? `${device.gpstimeNz}${age ? ` · ${age}` : ''}` : null, true)}
-        {fact('Fetched', device?.polltime, true)}
-        {fact('Where', device?.location)}
-        {fact('Coordinates', device?.coordinates, true)}
-        {fact('Fence', device?.fence)}
-        {fact('Soft fence', device?.softFence)}
       </div>
+
+      <h2 className="mt-8 text-lg font-semibold text-[#1c2430]">GPS data</h2>
+      <p className="mt-2 text-base leading-snug text-[#1c2430]">{readLine}</p>
+      <div className="mt-3 rounded-2xl bg-white px-4">
+        {fact('Read at', readAt, true)}
+        {fact('Device GPS time', device?.gpstime, true)}
+        {fact('Fetched', device?.polltime, true)}
+        {fact('Battery', device?.battery)}
+        {fact('Where', device?.location)}
+        {device?.deviceName && device.deviceName !== device.vworkWorker ? fact('Device name', device.deviceName) : null}
+      </div>
+      {device?.note?.trim() ? <p className="mt-3 text-sm leading-snug text-[#667085]">{device.note}</p> : null}
 
       <div className="mt-6 flex flex-col gap-3">
         <button
@@ -220,6 +250,14 @@ export default function DriverGpsStatus() {
           );
         })}
       </ul>
+
+      <button
+        type="button"
+        onClick={leave}
+        className="mt-8 h-14 w-full rounded-2xl border border-[#d0d5dd] bg-white text-lg font-semibold text-[#1c2430]"
+      >
+        {backLabel}
+      </button>
     </div>
   );
 }

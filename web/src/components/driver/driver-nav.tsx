@@ -19,6 +19,8 @@ type DriverNavValue = {
   surname: string | null;
   email: string | null;
   truckRego: string | null;
+  /** Query string without the leading ?, from the phone URL or the staff preview path. */
+  search: string;
   push: (to: string) => void;
   signOut: () => void;
 };
@@ -84,6 +86,7 @@ export function DriverRouteNav({ children }: { children: React.ReactNode }) {
       surname: identity?.surname ?? null,
       email: identity?.email ?? null,
       truckRego: identity?.truckRego ?? null,
+      search: '',
       push: (to) => router.push(`/driver${appPath(to)}`),
       signOut: () => {
         localStorage.removeItem(GEODATA_USER_STORAGE_KEY);
@@ -121,6 +124,7 @@ export function DriverEmbedNav({
       surname: identity.surname ?? null,
       email: identity.email,
       truckRego: identity.truckRego,
+      search: path.includes('?') ? path.slice(path.indexOf('?') + 1) : '',
       push: (to) => onPath(appPath(to)),
       signOut: onSignOut,
     }),

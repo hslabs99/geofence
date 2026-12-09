@@ -140,7 +140,7 @@ function DriverMoreMenu() {
             className="block w-full px-4 py-3 text-left text-sm font-medium text-ink"
             onClick={() => {
               setOpen(false);
-              nav.push('/gps');
+              nav.push('/gps?from=queue');
             }}
           >
             GPS status

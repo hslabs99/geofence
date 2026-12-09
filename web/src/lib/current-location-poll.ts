@@ -966,6 +966,8 @@ export type DriverGpsFreshness = {
   driverName: string | null;
   email: string | null;
   truckRego: string | null;
+  /** VWork worker_name for this truck, from the job when one is open. */
+  vworkWorker: string | null;
   id: number | null;
   /** Plain account of whether this login IMEI fetched a reading. */
   note: string;
@@ -1006,9 +1008,40 @@ function blankDeviceStatus(): DriverGpsFreshness {
     driverName: null,
     email: null,
     truckRego: null,
+    vworkWorker: null,
     id: null,
     note: 'This sign-in has no truck to check.',
   };
+}
+
+/** VWork worker on the requested job, or the newest job for this IMEI or truck. */
+async function vworkTruckWorker(jobId: string, imei: string, truck: string): Promise<string | null> {
+  if (!jobId && !imei && !truck) return null;
+  try {
+    const rows = await query<{ worker: string | null }>(
+      `SELECT NULLIF(btrim(COALESCE(v.worker, f.worker)), '') AS worker
+       FROM tbl_driver_jobs d
+       LEFT JOIN tbl_vworkjobs v
+         ON btrim(v.job_id::text) = btrim(COALESCE(NULLIF(btrim(d.vwork_job_id), ''), d.job_id))
+       LEFT JOIN vwork_job_feed f
+         ON btrim(f.job_id::text) = btrim(COALESCE(NULLIF(btrim(d.vwork_job_id), ''), d.job_id))
+       WHERE (
+         $1 <> '' AND d.id::text = $1
+       ) OR (
+         $1 = '' AND (
+           ($2 <> '' AND btrim(COALESCE(d.imei, '')) = $2)
+           OR ($3 <> '' AND lower(btrim(COALESCE(d.truck_id, ''))) = lower($3))
+           OR ($3 <> '' AND lower(btrim(COALESCE(d.truck_rego, ''))) = lower($3))
+         )
+       )
+       ORDER BY d.id DESC
+       LIMIT 1`,
+      [jobId, imei, truck],
+    );
+    return rows[0]?.worker?.trim() || null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -1019,6 +1052,8 @@ export async function driverGpsFreshness(input: {
   email?: string | null;
   driverName?: string | null;
   truckRego?: string | null;
+  /** tbl_driver_jobs.id when GPS status was opened from a job. */
+  jobId?: string | null;
 }): Promise<DriverGpsFreshness> {
   const status = blankDeviceStatus();
   await ensureDriverUserSchema();
@@ -1093,6 +1128,8 @@ export async function driverGpsFreshness(input: {
     }
   }
   status.deviceName = deviceName;
+  status.vworkWorker =
+    (await vworkTruckWorker(input.jobId?.trim() ?? '', imei, status.truckRego ?? '')) || deviceName;
 
   const rows = imei
     ? await query<DeviceFixRow>(
