@@ -11,6 +11,7 @@ import {
 } from '@/lib/vwork-api-poll';
 import { syncVworkDrivers } from '@/lib/vwork-driver-sync';
 import { linkQueuedJobsToVwork } from '@/lib/vwork-job-steps';
+import { analyzeVworkTemplates } from '@/lib/vwork-template-diagnostics';
 
 async function snapshot() {
   await loadVworkApiSettings();
@@ -59,7 +60,11 @@ export async function POST(request: Request) {
       const drivers = await syncVworkDrivers();
       return NextResponse.json({ ok: true, drivers, ...(await snapshot()) });
     }
-    return NextResponse.json({ error: 'action must be start, stop, once, settings, or sync-drivers' }, { status: 400 });
+    if (action === 'analyze') {
+      const diagnostics = await analyzeVworkTemplates();
+      return NextResponse.json({ ok: true, ...diagnostics });
+    }
+    return NextResponse.json({ error: 'action must be start, stop, once, settings, sync-drivers, or analyze' }, { status: 400 });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: message }, { status: 500 });

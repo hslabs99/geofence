@@ -13,9 +13,11 @@ export async function ensureVworkFenceIssueSchema(): Promise<void> {
       fence_name   text NOT NULL,
       created_at   text NOT NULL
     )`);
+  await execute(`ALTER TABLE vwork_import_fence_map ADD COLUMN IF NOT EXISTS template text NOT NULL DEFAULT ''`);
+  await execute(`DROP INDEX IF EXISTS uq_vwork_import_fence_map`);
   await execute(`
     CREATE UNIQUE INDEX IF NOT EXISTS uq_vwork_import_fence_map
-      ON vwork_import_fence_map (kind, lower(btrim(vwork_name)))`);
+      ON vwork_import_fence_map (kind, lower(btrim(vwork_name)), lower(btrim(template)))`);
   await execute(`
     CREATE TABLE IF NOT EXISTS vwork_job_queue_issues (
       id                serial PRIMARY KEY,

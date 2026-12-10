@@ -17,9 +17,14 @@ async function snapshot() {
   return { ...vworkGateUpdateStatus(), ...listed, settings: { intervalSeconds: vworkGateUpdateStatus().intervalSeconds } };
 }
 
-/** GET: queued driver stage updates and whether the sender is running. */
-export async function GET() {
+/** GET: queued driver stage updates and whether the sender is running. view=status returns the running flag only. */
+export async function GET(request: Request) {
   try {
+    const view = new URL(request.url).searchParams.get('view');
+    if (view === 'status') {
+      await loadVworkGateUpdateSettings();
+      return NextResponse.json(vworkGateUpdateStatus());
+    }
     return NextResponse.json(await snapshot());
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

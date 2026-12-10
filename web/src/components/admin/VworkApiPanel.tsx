@@ -166,7 +166,7 @@ export function VworkApiPanel({
         </p>
       ) : (
       <p className="max-w-3xl text-sm text-zinc-600 dark:text-zinc-400">
-        Reads open jobs from the Delegat and Others VWork accounts and adds them to the driver job queue. Each job and truck id keeps the account it came from. Stage updates are sent back to that same account. Completed and cancelled jobs stay in the feed. Planned times are stored as the API sent them. The poll log is under VWork API.
+        Reads open jobs from the Delegat and Others VWork accounts and adds them to the driver job queue. Each job and truck id keeps the account it came from. Stage updates are sent back to that same account. Completed and cancelled jobs stay in the feed. Planned times are stored as the API sent them. The poll log is under API Logs, VWork API.
       </p>
       )}
       {view === 'service' && (

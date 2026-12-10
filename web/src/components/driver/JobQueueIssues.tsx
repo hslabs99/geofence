@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useState } from 'react';
 
-type IssueJob = { id: number; jobId: string; driver: string | null; plannedStart: string | null };
+type IssueJob = { id: number; jobId: string; driver: string | null; plannedStart: string | null; template: string | null };
+
+type SavedMap = { template: string; fenceName: string };
 
 type IssueRow = {
   id: number;
@@ -10,6 +12,7 @@ type IssueRow = {
   vworkName: string;
   candidates: string[];
   createdAt: string;
+  saved?: SavedMap[];
   jobs: IssueJob[];
 };
 
@@ -21,12 +24,14 @@ type ResolvedRow = {
   vworkName: string;
   mappedTo: string;
   resolvedAt: string;
+  saved?: SavedMap[];
 };
 
 type IssuesResponse = {
   open?: number;
   fences?: string[];
   drivers?: DriverChoice[];
+  templates?: string[];
   rows?: IssueRow[];
   resolved?: ResolvedRow[];
   error?: string;
@@ -217,6 +222,47 @@ function MappingMailConfig() {
   );
 }
 
+const fieldClass =
+  'mt-1 block w-64 rounded border border-zinc-300 bg-white px-2 py-1 text-sm dark:border-zinc-600 dark:bg-zinc-800';
+
+function FenceChoices({ candidates, fences, selected }: { candidates: string[]; fences: string[]; selected: string }) {
+  const names = selected && !fences.includes(selected) && !candidates.includes(selected) ? [selected, ...fences] : fences;
+  return (
+    <>
+      {candidates.length > 0 && (
+        <optgroup label="Mapped fences">
+          {candidates.map((name) => (
+            <option key={`mapped-${name}`} value={name}>
+              {name}
+            </option>
+          ))}
+        </optgroup>
+      )}
+      <optgroup label="All geo fences">
+        {names.map((name) => (
+          <option key={name} value={name}>
+            {name}
+          </option>
+        ))}
+      </optgroup>
+    </>
+  );
+}
+
+function TemplateChoices({ templates, selected }: { templates: string[]; selected: string }) {
+  const names = selected && !templates.includes(selected) ? [selected, ...templates] : templates;
+  return (
+    <>
+      <option value="">All templates</option>
+      {names.map((name) => (
+        <option key={name} value={name}>
+          {name}
+        </option>
+      ))}
+    </>
+  );
+}
+
 export function JobQueueIssues({
   onChange,
   onResolved,
@@ -231,6 +277,10 @@ export function JobQueueIssues({
   const [fences, setFences] = useState<string[]>([]);
   const [drivers, setDrivers] = useState<DriverChoice[]>([]);
   const [picks, setPicks] = useState<Record<number, string>>({});
+  const [templatePicks, setTemplatePicks] = useState<Record<number, string>>({});
+  const [templates, setTemplates] = useState<string[]>([]);
+  const [drafts, setDrafts] = useState<Record<string, { template: string; fence: string }>>({});
+  const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -247,6 +297,7 @@ export function JobQueueIssues({
         setResolved(data.resolved ?? []);
         setFences(data.fences ?? []);
         setDrivers(data.drivers ?? []);
+        setTemplates(data.templates ?? []);
         onChange?.(data.open ?? data.rows?.length ?? 0);
         setError(null);
         setLoaded(true);
@@ -266,25 +317,96 @@ export function JobQueueIssues({
   async function resolve(issue: IssueRow) {
     const fenceName = picks[issue.id] ?? '';
     if (!fenceName) return;
+    const template = issue.kind === 'Driver' ? '' : (templatePicks[issue.id] ?? '');
     setBusyId(issue.id);
     setError(null);
     try {
       const response = await fetch('/api/driver-jobs/queue-issues', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: issue.id, fenceName }),
+        body: JSON.stringify({ id: issue.id, fenceName, template }),
       });
       const data = (await response.json()) as IssuesResponse;
       if (!response.ok) throw new Error(data.error ?? response.statusText);
       setRows(data.rows ?? []);
+      setResolved(data.resolved ?? []);
       setFences(data.fences ?? []);
       setDrivers(data.drivers ?? []);
+      setTemplates(data.templates ?? []);
       onChange?.(data.open ?? data.rows?.length ?? 0);
       onResolved?.({ kind: issue.kind, vworkName: issue.vworkName, fenceName });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyId(null);
+    }
+  }
+
+  function draftFor(kind: string, vworkName: string, saved: SavedMap) {
+    const key = `${kind}\n${vworkName}\n${saved.template}`;
+    return drafts[key] ?? { template: saved.template, fence: saved.fenceName };
+  }
+
+  async function saveMap(kind: 'Winery' | 'Vineyard', vworkName: string, saved: SavedMap) {
+    const key = `${kind}\n${vworkName}\n${saved.template}`;
+    const draft = draftFor(kind, vworkName, saved);
+    if (!draft.fence) return;
+    setBusyKey(key);
+    setError(null);
+    try {
+      const response = await fetch('/api/driver-jobs/queue-issues', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind,
+          vworkName,
+          template: saved.template,
+          nextTemplate: draft.template,
+          fenceName: draft.fence,
+        }),
+      });
+      const data = (await response.json()) as IssuesResponse;
+      if (!response.ok) throw new Error(data.error ?? response.statusText);
+      setRows(data.rows ?? []);
+      setResolved(data.resolved ?? []);
+      setFences(data.fences ?? []);
+      setDrivers(data.drivers ?? []);
+      setTemplates(data.templates ?? []);
+      setDrafts((current) => {
+        const next = { ...current };
+        delete next[key];
+        return next;
+      });
+      onChange?.(data.open ?? data.rows?.length ?? 0);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function removeMap(kind: 'Winery' | 'Vineyard', vworkName: string, saved: SavedMap) {
+    const key = `${kind}\n${vworkName}\n${saved.template}`;
+    setBusyKey(key);
+    setError(null);
+    try {
+      const response = await fetch('/api/driver-jobs/queue-issues', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind, vworkName, template: saved.template }),
+      });
+      const data = (await response.json()) as IssuesResponse;
+      if (!response.ok) throw new Error(data.error ?? response.statusText);
+      setRows(data.rows ?? []);
+      setResolved(data.resolved ?? []);
+      setFences(data.fences ?? []);
+      setDrivers(data.drivers ?? []);
+      setTemplates(data.templates ?? []);
+      onChange?.(data.open ?? data.rows?.length ?? 0);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyKey(null);
     }
   }
 
@@ -318,16 +440,99 @@ export function JobQueueIssues({
                     ? `Mapped fences: ${issue.candidates.join(', ')}`
                     : 'No fence mapping for this name.'}
               </p>
-              <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-                Jobs waiting: {issue.jobs.length === 0 ? '—' : issue.jobs.map((job) => job.jobId).join(', ')}
-              </p>
-              <div className="mt-3 flex flex-wrap items-end gap-2">
-                <label className="text-xs text-zinc-600 dark:text-zinc-300">
+              <div className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+                <p>Jobs waiting</p>
+                {issue.jobs.length === 0 ? (
+                  <p>—</p>
+                ) : (
+                  <ul className="mt-0.5 space-y-0.5">
+                    {issue.jobs.map((job) => (
+                      <li key={job.id} className="text-zinc-800 dark:text-zinc-200">
+                        <span className="font-medium">{job.jobId}</span>
+                        {job.template ? <span> · Template: {job.template}</span> : null}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              {(issue.kind === 'Winery' || issue.kind === 'Vineyard') &&
+                (issue.saved ?? []).map((saved) => {
+                  const key = `${issue.kind}\n${issue.vworkName}\n${saved.template}`;
+                  const draft = draftFor(issue.kind, issue.vworkName, saved);
+                  const busy = busyKey === key;
+                  return (
+                    <div key={key} className="mt-2 flex flex-nowrap items-end gap-2">
+                      <label className="shrink-0 text-xs text-zinc-600 dark:text-zinc-300">
+                        Template
+                        <select
+                          value={draft.template}
+                          disabled={busy}
+                          onChange={(event) =>
+                            setDrafts((current) => ({ ...current, [key]: { ...draft, template: event.target.value } }))
+                          }
+                          className={fieldClass}
+                        >
+                          <TemplateChoices templates={templates} selected={draft.template} />
+                        </select>
+                      </label>
+                      <label className="shrink-0 text-xs text-zinc-600 dark:text-zinc-300">
+                        Geo fence
+                        <select
+                          value={draft.fence}
+                          disabled={busy}
+                          onChange={(event) =>
+                            setDrafts((current) => ({ ...current, [key]: { ...draft, fence: event.target.value } }))
+                          }
+                          className={fieldClass}
+                        >
+                          <option value="">Select fence</option>
+                          <FenceChoices candidates={issue.candidates} fences={fences} selected={draft.fence} />
+                        </select>
+                      </label>
+                      <button
+                        type="button"
+                        disabled={busy || !draft.fence}
+                        onClick={() => {
+                          if (issue.kind === 'Driver') return;
+                          void saveMap(issue.kind, issue.vworkName, saved);
+                        }}
+                        className="rounded bg-blue-600 px-3 py-1 text-xs font-medium text-white disabled:opacity-50"
+                      >
+                        {busy ? 'Saving…' : 'Save'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          if (issue.kind === 'Driver') return;
+                          void removeMap(issue.kind, issue.vworkName, saved);
+                        }}
+                        className="rounded border border-zinc-300 px-3 py-1 text-xs font-medium text-zinc-700 disabled:opacity-50 dark:border-zinc-600 dark:text-zinc-200"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  );
+                })}
+              <div className="mt-3 flex flex-nowrap items-end gap-2">
+                {issue.kind !== 'Driver' && (
+                  <label className="shrink-0 text-xs text-zinc-600 dark:text-zinc-300">
+                    Template
+                    <select
+                      value={templatePicks[issue.id] ?? ''}
+                      onChange={(event) => setTemplatePicks((current) => ({ ...current, [issue.id]: event.target.value }))}
+                      className={fieldClass}
+                    >
+                      <TemplateChoices templates={templates} selected={templatePicks[issue.id] ?? ''} />
+                    </select>
+                  </label>
+                )}
+                <label className="shrink-0 text-xs text-zinc-600 dark:text-zinc-300">
                   {issue.kind === 'Driver' ? 'Driver' : `${issue.kind} geo fence`}
                   <select
                     value={picks[issue.id] ?? ''}
                     onChange={(event) => setPicks((current) => ({ ...current, [issue.id]: event.target.value }))}
-                    className="mt-1 block w-72 rounded border border-zinc-300 bg-white px-2 py-1 text-sm dark:border-zinc-600 dark:bg-zinc-800"
+                    className={fieldClass}
                   >
                     <option value="">{issue.kind === 'Driver' ? 'Select driver' : 'Select fence'}</option>
                     {issue.kind === 'Driver' ? (
@@ -337,24 +542,7 @@ export function JobQueueIssues({
                         </option>
                       ))
                     ) : (
-                      <>
-                        {issue.candidates.length > 0 && (
-                          <optgroup label="Mapped fences">
-                            {issue.candidates.map((name) => (
-                              <option key={`mapped-${name}`} value={name}>
-                                {name}
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
-                        <optgroup label="All geo fences">
-                          {fences.map((name) => (
-                            <option key={name} value={name}>
-                              {name}
-                            </option>
-                          ))}
-                        </optgroup>
-                      </>
+                      <FenceChoices candidates={issue.candidates} fences={fences} selected={picks[issue.id] ?? ''} />
                     )}
                   </select>
                 </label>
@@ -367,6 +555,11 @@ export function JobQueueIssues({
                   {busyId === issue.id ? 'Saving…' : 'Save mapping'}
                 </button>
               </div>
+              {issue.kind !== 'Driver' && (
+                <p className="mt-1 text-[11px] text-zinc-500">
+                  All templates uses this fence for every job with this name. A chosen template uses it only for that template.
+                </p>
+              )}
             </div>
           ))}
         </div>
@@ -382,9 +575,64 @@ export function JobQueueIssues({
                 </p>
                 <p className="text-xs text-emerald-700 dark:text-emerald-300">Mapped and resolved</p>
               </div>
-              <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-                {issue.kind === 'Driver' ? 'Driver' : 'Geo fence'}: {issue.mappedTo || '—'}
-              </p>
+              {issue.kind !== 'Driver' && (issue.saved ?? []).length > 0 ? (
+                (issue.saved ?? []).map((saved) => {
+                  const key = `${issue.kind}\n${issue.vworkName}\n${saved.template}`;
+                  const draft = draftFor(issue.kind, issue.vworkName, saved);
+                  const busy = busyKey === key;
+                  return (
+                    <div key={key} className="mt-2 flex flex-nowrap items-end gap-2">
+                      <label className="shrink-0 text-xs text-zinc-600 dark:text-zinc-300">
+                        Template
+                        <select
+                          value={draft.template}
+                          disabled={busy}
+                          onChange={(event) =>
+                            setDrafts((current) => ({ ...current, [key]: { ...draft, template: event.target.value } }))
+                          }
+                          className={fieldClass}
+                        >
+                          <TemplateChoices templates={templates} selected={draft.template} />
+                        </select>
+                      </label>
+                      <label className="shrink-0 text-xs text-zinc-600 dark:text-zinc-300">
+                        Geo fence
+                        <select
+                          value={draft.fence}
+                          disabled={busy}
+                          onChange={(event) =>
+                            setDrafts((current) => ({ ...current, [key]: { ...draft, fence: event.target.value } }))
+                          }
+                          className={fieldClass}
+                        >
+                          <option value="">Select fence</option>
+                          <FenceChoices candidates={[]} fences={fences} selected={draft.fence} />
+                        </select>
+                      </label>
+                      <button
+                        type="button"
+                        disabled={busy || !draft.fence}
+                        onClick={() => void saveMap(issue.kind as 'Winery' | 'Vineyard', issue.vworkName, saved)}
+                        className="rounded bg-blue-600 px-3 py-1 text-xs font-medium text-white disabled:opacity-50"
+                      >
+                        {busy ? 'Saving…' : 'Save'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void removeMap(issue.kind as 'Winery' | 'Vineyard', issue.vworkName, saved)}
+                        className="rounded border border-zinc-300 px-3 py-1 text-xs font-medium text-zinc-700 disabled:opacity-50 dark:border-zinc-600 dark:text-zinc-200"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  );
+                })
+              ) : (
+                <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+                  {issue.kind === 'Driver' ? 'Driver' : 'Geo fence'}: {issue.mappedTo || '—'}
+                </p>
+              )}
             </div>
           ))}
         </div>

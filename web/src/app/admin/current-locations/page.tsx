@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { VworkApiPanel } from '@/components/admin/VworkApiPanel';
 import { VworkFeedPanel } from '@/components/admin/VworkFeedPanel';
 import { VworkGateUpdatesPanel } from '@/components/admin/VworkGateUpdatesPanel';
+import { VworkTemplateDiagnostics } from '@/components/admin/VworkTemplateDiagnostics';
 import { tracksolidDayCallCost } from '@/lib/tracksolid-call-math';
 
 type Row = {
@@ -241,14 +242,14 @@ function pollDayLine(rawLocationSeconds: string, rawDeviceMinutes: string, devic
   return { text: rule, overLimit: cost.overLimit };
 }
 
-type ServiceTab = 'services' | 'rows' | 'summary' | 'log' | 'vwork-api' | 'gate-updates' | 'vwork';
+type ServiceTab = 'track-solid' | 'vwork-jobs' | 'rows' | 'summary' | 'log' | 'vwork-api' | 'gate-updates' | 'vwork';
 
-const SERVICE_GROUPS: { id: 'services' | 'tracksolid' | 'vwork'; label: string; tabs: readonly [ServiceTab, string][] }[] = [
-  {
-    id: 'services',
-    label: 'Services',
-    tabs: [],
-  },
+const SERVICE_TABS: readonly [ServiceTab, string][] = [
+  ['track-solid', 'Track Solid locations'],
+  ['vwork-jobs', 'VWork jobs'],
+];
+
+const API_LOG_GROUPS: { id: 'tracksolid' | 'vwork'; label: string; tabs: readonly [ServiceTab, string][] }[] = [
   {
     id: 'tracksolid',
     label: 'Track Solid API',
@@ -269,8 +270,8 @@ const SERVICE_GROUPS: { id: 'services' | 'tracksolid' | 'vwork'; label: string; 
   },
 ];
 
-function groupTab(group: (typeof SERVICE_GROUPS)[number]): ServiceTab {
-  return group.tabs[0]?.[0] ?? 'services';
+function logsGroup(tab: ServiceTab) {
+  return API_LOG_GROUPS.find((group) => group.tabs.some(([id]) => id === tab)) ?? null;
 }
 
 export default function CurrentLocationsAdminPage() {
@@ -288,7 +289,7 @@ export default function CurrentLocationsAdminPage() {
   const [alertEmails, setAlertEmails] = useState('');
   const [checkerSeconds, setCheckerSeconds] = useState('60');
   const [emailNotice, setEmailNotice] = useState<string | null>(null);
-  const [tab, setTab] = useState<ServiceTab>('services');
+  const [tab, setTab] = useState<ServiceTab>('track-solid');
   const [vworkRunning, setVworkRunning] = useState<boolean | null>(null);
   const [gateRunning, setGateRunning] = useState<boolean | null>(null);
   const [confirmEmpty, setConfirmEmpty] = useState(false);
@@ -318,10 +319,33 @@ export default function CurrentLocationsAdminPage() {
   }, [load]);
 
   useEffect(() => {
-    if (tab !== 'services') return;
+    if (tab !== 'track-solid') return;
     const id = setInterval(() => setTick((n) => n + 1), 1000);
     return () => clearInterval(id);
   }, [tab]);
+
+  useEffect(() => {
+    let stop = false;
+    async function pullServiceFlags() {
+      try {
+        const [jobs, gates] = await Promise.all([
+          fetch('/api/admin/vwork-api', { cache: 'no-store' }).then((response) => response.json()),
+          fetch('/api/admin/vwork-gate-updates?view=status', { cache: 'no-store' }).then((response) => response.json()),
+        ]);
+        if (stop) return;
+        if (typeof jobs.running === 'boolean') setVworkRunning(jobs.running);
+        if (typeof gates.running === 'boolean') setGateRunning(gates.running);
+      } catch {
+        // The status cards keep the last reading.
+      }
+    }
+    void pullServiceFlags();
+    const id = setInterval(() => void pullServiceFlags(), 5000);
+    return () => {
+      stop = true;
+      clearInterval(id);
+    };
+  }, []);
 
   useEffect(() => {
     if (dirty || !status?.settings) return;
@@ -420,6 +444,15 @@ export default function CurrentLocationsAdminPage() {
   }
 
   const pollDay = pollDayLine(pollSeconds, deviceMinutes, status?.deviceCount ?? 0);
+  const onServices = tab === 'track-solid' || tab === 'vwork-jobs';
+  const logGroup = logsGroup(tab);
+
+  function openService(next: 'track-solid' | 'vwork-jobs', anchor: string) {
+    setTab(next);
+    window.setTimeout(() => {
+      document.getElementById(anchor)?.scrollIntoView({ block: 'start' });
+    }, 0);
+  }
 
   return (
     <div className="w-full min-w-0 p-6">
@@ -437,30 +470,58 @@ export default function CurrentLocationsAdminPage() {
 
       <div className="mt-6">
         <div className="inline-flex rounded-lg border border-zinc-200 bg-zinc-100 p-1 dark:border-zinc-700 dark:bg-zinc-800">
-          {SERVICE_GROUPS.map((group) => {
-            const active = group.tabs.length === 0 ? tab === group.id : group.tabs.some(([id]) => id === tab);
-            return (
-              <button
-                key={group.id}
-                type="button"
-                onClick={() => {
-                  if (active) return;
-                  setTab(groupTab(group));
-                }}
-                className={`rounded-md px-3 py-1.5 text-sm font-semibold ${
-                  active
-                    ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-900 dark:text-zinc-100'
-                    : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-zinc-100'
-                }`}
-              >
-                {group.label}
-              </button>
-            );
-          })}
+          <button
+            type="button"
+            onClick={() => {
+              if (!onServices) setTab('track-solid');
+            }}
+            className={`rounded-md px-3 py-1.5 text-sm font-semibold ${
+              onServices
+                ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-900 dark:text-zinc-100'
+                : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-zinc-100'
+            }`}
+          >
+            Services
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!logGroup) setTab('rows');
+            }}
+            className={`rounded-md px-3 py-1.5 text-sm font-semibold ${
+              logGroup
+                ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-900 dark:text-zinc-100'
+                : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-zinc-100'
+            }`}
+          >
+            API Logs
+          </button>
         </div>
-        {SERVICE_GROUPS.some((group) => group.tabs.some(([id]) => id === tab)) && (
-          <div className="mt-3 flex gap-2 border-b border-zinc-200 dark:border-zinc-700">
-            {SERVICE_GROUPS.find((group) => group.tabs.some(([id]) => id === tab))!.tabs.map(([id, label]) => (
+        <nav aria-label="Service status" className="mt-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+          {(
+            [
+              ['service-track-solid', 'track-solid', 'Track Solid locations', status == null ? null : status.running, status?.running ? 'Running' : 'Paused'],
+              ['service-location-alerts', 'track-solid', 'Location alerts', status?.alerts == null ? null : status.alerts.checkerRunning, status?.alerts?.checkerRunning ? 'Running' : 'Stopped'],
+              ['service-vwork-jobs', 'vwork-jobs', 'VWork jobs', vworkRunning, vworkRunning ? 'Running' : 'Stopped'],
+              ['service-gate-updates', 'vwork-jobs', 'Gate updates', gateRunning, gateRunning ? 'Running' : 'Stopped'],
+            ] as const
+          ).map(([id, next, label, running, stateLabel]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => openService(next, id)}
+              className="flex items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-left text-sm hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+            >
+              <span className="font-medium text-zinc-900 underline decoration-zinc-300 underline-offset-2 dark:text-zinc-100 dark:decoration-zinc-600">{label}</span>
+              <span className={running == null ? 'text-zinc-400' : running ? 'font-medium text-emerald-700 dark:text-emerald-400' : 'font-medium text-amber-700 dark:text-amber-400'}>
+                {running == null ? '…' : stateLabel}
+              </span>
+            </button>
+          ))}
+        </nav>
+        {onServices && (
+          <div className="mt-4 flex gap-2 border-b border-zinc-200 dark:border-zinc-700">
+            {SERVICE_TABS.map(([id, label]) => (
               <button
                 key={id}
                 type="button"
@@ -476,42 +537,51 @@ export default function CurrentLocationsAdminPage() {
             ))}
           </div>
         )}
+        {logGroup && (
+          <>
+            <div className="mt-4 flex gap-2">
+              {API_LOG_GROUPS.map((group) => (
+                <button
+                  key={group.id}
+                  type="button"
+                  onClick={() => {
+                    if (group.id !== logGroup.id) setTab(group.tabs[0][0]);
+                  }}
+                  className={`rounded-md px-3 py-1.5 text-sm font-medium ${
+                    group.id === logGroup.id
+                      ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+                      : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  {group.label}
+                </button>
+              ))}
+            </div>
+            <div className="mt-3 flex gap-2 border-b border-zinc-200 dark:border-zinc-700">
+              {logGroup.tabs.map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTab(id)}
+                  className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium ${
+                    tab === id
+                      ? 'border-zinc-900 text-zinc-900 dark:border-zinc-100 dark:text-zinc-100'
+                      : 'border-transparent text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
       </div>
 
-      {tab === 'services' && (
-      <>
-      <nav aria-label="Service status" className="mt-6 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-        {(
-          [
-            ['service-track-solid', 'Track Solid locations', status == null ? null : status.running, status?.running ? 'Running' : 'Paused'],
-            ['service-location-alerts', 'Location alerts', status?.alerts == null ? null : status.alerts.checkerRunning, status?.alerts?.checkerRunning ? 'Running' : 'Stopped'],
-            ['service-vwork-jobs', 'VWork jobs', vworkRunning, vworkRunning ? 'Running' : 'Stopped'],
-            ['service-gate-updates', 'Gate updates', gateRunning, gateRunning ? 'Running' : 'Stopped'],
-          ] as const
-        ).map(([id, label, running, stateLabel]) => (
-          <a
-            key={id}
-            href={`#${id}`}
-            onClick={(event) => {
-              const target = document.getElementById(id);
-              if (!target) return;
-              event.preventDefault();
-              target.scrollIntoView({ block: 'start' });
-              history.replaceState(null, '', `#${id}`);
-            }}
-            className="flex items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
-          >
-            <span className="font-medium text-zinc-900 underline decoration-zinc-300 underline-offset-2 dark:text-zinc-100 dark:decoration-zinc-600">{label}</span>
-            <span className={running == null ? 'text-zinc-400' : running ? 'font-medium text-emerald-700 dark:text-emerald-400' : 'font-medium text-amber-700 dark:text-amber-400'}>
-              {running == null ? '…' : stateLabel}
-            </span>
-          </a>
-        ))}
-      </nav>
-      <section id="service-track-solid" className="mt-8 scroll-mt-6">
+      {tab === 'track-solid' && (
+      <section id="service-track-solid" className="mt-6 scroll-mt-6">
         <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">Track Solid locations</h2>
         <p className="mt-1 max-w-3xl text-sm text-zinc-600 dark:text-zinc-400">
-          Locations and the device list run on separate timers. A location call reads every truck in one request and writes a row only when that truck’s GPS time is newer. The device list is names and IMEIs, so it can stay on a slow timer. Refresh devices now when new trucks are added. Save applies both frequencies while the service is running. Location data, the poll summary, and the poll log are under Track Solid API.
+          Locations and the device list run on separate timers. A location call reads every truck in one request and writes a row only when that truck’s GPS time is newer. The device list is names and IMEIs, so it can stay on a slow timer. Refresh devices now when new trucks are added. Save applies both frequencies while the service is running. Location data, the poll summary, and the poll log are under API Logs, Track Solid API.
         </p>
       <div className="mt-4 rounded-lg border border-zinc-200 bg-white p-3 dark:border-zinc-700 dark:bg-zinc-900">
         <div className="flex flex-wrap items-center gap-3">
@@ -969,9 +1039,13 @@ export default function CurrentLocationsAdminPage() {
         )}
       </div>
       </section>
+      )}
 
-      <section id="service-vwork-jobs" className="mt-10 scroll-mt-6 border-t border-zinc-200 pt-8 dark:border-zinc-700">
+      {tab === 'vwork-jobs' && (
+      <>
+      <section id="service-vwork-jobs" className="mt-6 scroll-mt-6">
         <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">VWork jobs</h2>
+        <VworkTemplateDiagnostics />
         <VworkApiPanel view="service" onRunningChange={setVworkRunning} />
       </section>
 
@@ -979,7 +1053,6 @@ export default function CurrentLocationsAdminPage() {
         <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">Gate updates</h2>
         <VworkGateUpdatesPanel view="service" onRunningChange={setGateRunning} />
       </section>
-      <div className="h-[70vh]" aria-hidden="true" />
       </>
       )}
 

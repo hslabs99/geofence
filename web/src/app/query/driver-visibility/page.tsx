@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import DriverAdditionalQuestions from '@/components/admin/DriverAdditionalQuestions';
 import DriverCustomFields from '@/components/admin/DriverCustomFields';
 import DriverDiversionSetup from '@/components/admin/DriverDiversionSetup';
@@ -28,6 +29,9 @@ type DriverJobRow = {
   vineyard_name: string | null;
   winery_geo_fence: string | null;
   vineyard_geo_fence: string | null;
+  template: string | null;
+  /** Custom fields the import did not copy into their own columns. */
+  custom_fields: string | null;
   step_1_click: string | null;
   step_2_click: string | null;
   step_3_click: string | null;
@@ -64,7 +68,6 @@ function FenceMapMark({ mapped }: { mapped: boolean }) {
   const label = mapped ? 'Geofence mapped' : 'Geofence not mapped';
   return (
     <span
-      title={label}
       aria-label={label}
       className={`inline-flex shrink-0 ${mapped ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}
     >
@@ -81,11 +84,133 @@ function FenceMapMark({ mapped }: { mapped: boolean }) {
   );
 }
 
-function placeCell(name: string | null | undefined, fence: string | null | undefined) {
+/** Names the importer copies into the winery and vineyard columns. Spaces and punctuation are ignored. */
+const PLACE_FIELDS = {
+  Winery: ['Delivery Winery', 'Winery'],
+  Vineyard: ['Vineyard', 'Vineyard Name', 'Vine Name'],
+} as const;
+
+function compactField(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function storedCustomFields(raw: string | null | undefined): Record<string, string> {
+  if (!raw?.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const fields: Record<string, string> = {};
+    for (const [name, value] of Object.entries(parsed)) {
+      if (typeof value === 'string' && value.trim()) fields[name] = value.trim();
+    }
+    return fields;
+  } catch {
+    return {};
+  }
+}
+
+function placeNotes(
+  kind: 'Winery' | 'Vineyard',
+  name: string | null | undefined,
+  fence: string | null | undefined,
+  customFields: string | null | undefined,
+): { label: string; value: string }[] {
+  const stored = (name ?? '').trim();
+  const fenceName = (fence ?? '').trim();
+  const accepted = PLACE_FIELDS[kind];
+  const acceptedKeys = new Set(accepted.map(compactField));
+  const custom = storedCustomFields(customFields);
+  const read = Object.entries(custom).find(([field, value]) => acceptedKeys.has(compactField(field)) && (!stored || value === stored));
+  const unused = Object.entries(custom).filter(([field]) => !acceptedKeys.has(compactField(field)));
+  let mapping = 'Mapping was not run.';
+  let issue = `The import reads a custom field named ${accepted.join(', ')}. None of those fields had a value, so this ${kind.toLowerCase()} is blank.`;
+  if (!stored && unused.length > 0) {
+    issue = `${issue} The imported JSON kept other custom fields: ${unused.map(([field, value]) => `${field} = ${value}`).join('; ')}.`;
+  } else if (!stored) {
+    issue = `${issue} The imported JSON has no other custom fields.`;
+  } else if (!fenceName) {
+    mapping = 'A mapping is still required. No geo fence is stored.';
+    issue = `VWork value "${stored}" is stored as the ${kind.toLowerCase()} name. It did not match one geo fence on its own.`;
+  } else if (fenceName.toLowerCase() === stored.toLowerCase()) {
+    mapping = 'Original match. The VWork name is the geo fence name, so no separate mapping was required.';
+    issue = 'None.';
+  } else {
+    mapping = `Mapped. The VWork name was mapped to "${fenceName}".`;
+    issue = 'A geo fence is stored for this name.';
+  }
+  return [
+    { label: 'VWork value', value: stored || 'Blank' },
+    { label: 'Field read', value: read ? read[0] : stored ? `One of ${accepted.join(' or ')}. The exact label is not kept once the value is copied into the job.` : `None of ${accepted.join(', ')}` },
+    { label: 'Mapping', value: mapping },
+    { label: 'Issue', value: issue },
+  ];
+}
+
+function importJson(row: DriverJobRow): string {
+  let custom: unknown = null;
+  if (row.custom_fields?.trim()) {
+    try {
+      custom = JSON.parse(row.custom_fields);
+    } catch {
+      custom = row.custom_fields;
+    }
+  }
+  return JSON.stringify(
+    {
+      job_id: row.job_id,
+      template: row.template,
+      winery_name: row.winery_name,
+      vineyard_name: row.vineyard_name,
+      winery_geo_fence: row.winery_geo_fence,
+      vineyard_geo_fence: row.vineyard_geo_fence,
+      custom_fields: custom,
+    },
+    null,
+    2,
+  );
+}
+
+function PlaceName({
+  kind,
+  name,
+  fence,
+  customFields,
+}: {
+  kind: 'Winery' | 'Vineyard';
+  name: string | null | undefined;
+  fence: string | null | undefined;
+  customFields: string | null | undefined;
+}) {
+  const notes = useMemo(() => placeNotes(kind, name, fence, customFields), [kind, name, fence, customFields]);
+  const [tip, setTip] = useState<{ x: number; y: number } | null>(null);
+  const panel =
+    tip &&
+    createPortal(
+      <div
+        className="pointer-events-none fixed z-[80] w-96 max-w-[calc(100vw-1.5rem)] rounded-lg border border-zinc-300 bg-white p-3 text-left shadow-lg dark:border-zinc-600 dark:bg-zinc-900"
+        style={{ left: Math.min(tip.x + 12, window.innerWidth - 400), top: Math.min(tip.y + 14, window.innerHeight - 220) }}
+      >
+        <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">{kind}</p>
+        <dl className="mt-2 space-y-1.5">
+          {notes.map((note) => (
+            <div key={note.label}>
+              <dt className="text-[11px] font-medium text-zinc-500">{note.label}</dt>
+              <dd className="text-xs text-zinc-800 dark:text-zinc-200">{note.value}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>,
+      document.body,
+    );
   return (
-    <span className="inline-flex items-center gap-1.5">
+    <span
+      className="inline-flex items-center gap-1.5"
+      onMouseEnter={(event) => setTip({ x: event.clientX, y: event.clientY })}
+      onMouseLeave={() => setTip(null)}
+    >
       {cell(name)}
       <FenceMapMark mapped={Boolean((fence ?? '').trim())} />
+      {panel}
     </span>
   );
 }
@@ -124,6 +249,7 @@ function DriverVisibilityPageContent() {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [pendingReset, setPendingReset] = useState<DriverJobRow | null>(null);
+  const [jsonJob, setJsonJob] = useState<DriverJobRow | null>(null);
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
   const [tab, setTab] = useState<'queue' | 'blocked' | 'issues' | 'drivers' | 'live' | 'app' | 'app-settings'>('queue');
@@ -452,10 +578,7 @@ function DriverVisibilityPageContent() {
   return (
     <div className="w-full min-w-0 p-6">
       <div className="mb-4">
-        <h1 className="text-2xl font-semibold text-zinc-900 dark:text-zinc-100">Driver Visibility</h1>
-        <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-          Job Queue lists and edits jobs. Delete can hold a job id out of the queue, or leave it free for VWork to copy back. Blocked jobs lists the held ids. Job Queue Issues is where a VWork winery, vineyard, or driver name still needs one match. Trucks holds each truck ID, where it is, its battery, the TrackSolid IMEI, and the registrations. The name and phone on that row are the truck's contact. Data is the truck record. Analytics hides those columns and shows last login, the queue, and jobs finished today, yesterday, and over the last 7 and 30 days. The phone link on that tab is opened on the truck's phone. Real Time Jobs shows every job on the same step track the driver sees, and keeps a finished job on the list for the debrief. Driver app logins opens the same phone app used at /driver, as the truck you select. Driver app settings holds diversions, notifications, the extra questions a template asks above step 0, and the custom fields a job already carries.
-        </p>
+        <h1 className="text-2xl font-semibold text-zinc-900 dark:text-zinc-100">Live Job Tracking</h1>
       </div>
 
       <div className="mb-4 flex flex-wrap gap-2 border-b border-zinc-200 dark:border-zinc-700">
@@ -785,7 +908,12 @@ function DriverVisibilityPageContent() {
                 </tr>
               ) : (
                 rows.map((row) => (
-                  <tr key={row.id} className="border-b border-zinc-100 dark:border-zinc-800">
+                  <tr
+                    key={row.id}
+                    className={`border-b border-zinc-100 dark:border-zinc-800 ${
+                      row.step_5_click?.trim() ? 'bg-zinc-100 dark:bg-zinc-800' : ''
+                    }`}
+                  >
                     <td className="border-r border-zinc-100 px-2 py-1.5 text-zinc-900 dark:border-zinc-800 dark:text-zinc-100">
                       <div className="text-[11px] font-medium text-zinc-700 dark:text-zinc-200">{cell(row.company_name)}</div>
                       <div className="text-[11px] text-zinc-500 dark:text-zinc-400">{cell(row.group_name)}</div>
@@ -805,10 +933,10 @@ function DriverVisibilityPageContent() {
                       {cell(row.planned_start_time)}
                     </td>
                     <td className="border-r border-zinc-100 px-2 py-1.5 text-zinc-800 dark:border-zinc-800 dark:text-zinc-200">
-                      {placeCell(row.winery_name, row.winery_geo_fence)}
+                      <PlaceName kind="Winery" name={row.winery_name} fence={row.winery_geo_fence} customFields={row.custom_fields} />
                     </td>
                     <td className="border-r border-zinc-100 px-2 py-1.5 text-zinc-800 dark:border-zinc-800 dark:text-zinc-200">
-                      {placeCell(row.vineyard_name, row.vineyard_geo_fence)}
+                      <PlaceName kind="Vineyard" name={row.vineyard_name} fence={row.vineyard_geo_fence} customFields={row.custom_fields} />
                     </td>
                     <td className="border-r border-zinc-100 px-2 py-1.5 text-zinc-800 dark:border-zinc-800 dark:text-zinc-200">
                       {cell(row.winery_geo_fence)}
@@ -824,6 +952,13 @@ function DriverVisibilityPageContent() {
                     </td>
                     <td className="px-2 py-1.5">
                       <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setJsonJob(row)}
+                          className="font-medium text-zinc-700 hover:underline dark:text-zinc-200"
+                        >
+                          JSON
+                        </button>
                         <button
                           type="button"
                           onClick={() => startEdit(row)}
@@ -860,6 +995,41 @@ function DriverVisibilityPageContent() {
       <p className="mt-3 text-xs text-zinc-500 dark:text-zinc-400">
         {loading ? '…' : `${rows.length} job${rows.length === 1 ? '' : 's'}`}
       </p>
+
+      {jsonJob && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="job-json-title"
+          onClick={() => setJsonJob(null)}
+        >
+          <div
+            className="flex max-h-[80vh] w-full max-w-2xl flex-col rounded-lg bg-white p-5 shadow-xl dark:bg-zinc-900"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h2 id="job-json-title" className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">
+              Imported job {jsonJob.job_id}
+            </h2>
+            <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-300">
+              This is what the import stored. A custom field named Delivery Winery, Winery, Vineyard, Vineyard Name, or Vine Name is copied into the winery or vineyard column and is left out of custom_fields.
+            </p>
+            <pre className="mt-4 min-h-0 flex-1 overflow-auto rounded border border-zinc-200 bg-zinc-50 p-3 font-mono text-xs text-zinc-800 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100">
+              {importJson(jsonJob)}
+            </pre>
+            <div className="mt-4 flex justify-end">
+              <button
+                type="button"
+                autoFocus
+                onClick={() => setJsonJob(null)}
+                className="rounded border border-zinc-300 px-3 py-1.5 text-sm dark:border-zinc-600"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {pendingReset && (
         <div

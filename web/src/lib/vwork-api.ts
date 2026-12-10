@@ -384,6 +384,81 @@ export async function listVworkJobsUpdatedSince(
   return { jobs, pages, truncated: page <= totalPages };
 }
 
+/** Live jobs. Completed and canceled are left out. Each status is a separate VWork search. */
+const ACTIVE_JOB_STATUSES = ['assigned', 'started', 'paused', 'postponed', 'unassigned', 'pending', 'unpublished', 'draft', 'declined'] as const;
+
+export type VworkActiveJob = {
+  jobId: string;
+  template: string;
+  status: string;
+  steps: string[];
+  fields: { name: string; type: string }[];
+};
+
+function activeJobFromXml(job: XmlEl): VworkActiveJob | null {
+  const jobId = childText(job, 'id');
+  if (!jobId) return null;
+  const stepsEl = job.children.find((child) => child.name === 'steps');
+  const steps = (stepsEl?.children.filter((child) => child.name === 'step') ?? [])
+    .map((step) => childText(step, 'name')?.trim() ?? '')
+    .filter((name) => name !== '');
+  const wrap = job.children.find((child) => child.name === 'custom_fields');
+  const fields = (wrap?.children.filter((child) => child.name === 'custom_field') ?? []).flatMap((field) => {
+    const name = childText(field, 'name')?.trim() ?? '';
+    if (!name) return [];
+    const type = (childText(field, 'type') ?? 'text').trim() || 'text';
+    return [{ name, type }];
+  });
+  return {
+    jobId,
+    template: childText(job, 'template_name')?.trim() || '(no template)',
+    status: childText(job, 'status')?.trim() ?? '',
+    steps,
+    fields,
+  };
+}
+
+/** Every active job on one VWork account, with step names and custom field names, including empty fields. */
+export async function listActiveVworkJobs(apiKey: string): Promise<{ jobs: VworkActiveJob[]; pages: number; truncated: boolean }> {
+  const jobs: VworkActiveJob[] = [];
+  const seen = new Set<string>();
+  let pages = 0;
+  let truncated = false;
+  for (const status of ACTIVE_JOB_STATUSES) {
+    if (pages >= MAX_PAGES) {
+      truncated = true;
+      break;
+    }
+    let page = 1;
+    let totalPages = 1;
+    while (page <= totalPages && pages < MAX_PAGES) {
+      const url = new URL(jobsUrl());
+      url.searchParams.set('api_key', apiKey);
+      url.searchParams.set('status', status);
+      url.searchParams.set('per_page', String(PER_PAGE));
+      url.searchParams.set('page', String(page));
+      const res = await fetch(url, { headers: { 'Accept-Encoding': 'gzip' }, cache: 'no-store' });
+      const xml = await res.text();
+      if (!res.ok) throw new Error(`VWork jobs ${res.status}: ${xml.replace(/\s+/g, ' ').slice(0, 240)}`);
+      const root = parseXmlElement(xml);
+      const jobsEl = root.name === 'jobs' ? root : root.children.find((child) => child.name === 'jobs');
+      const parsed = (jobsEl?.children.filter((child) => child.name === 'job') ?? [])
+        .map(activeJobFromXml)
+        .filter((job): job is VworkActiveJob => job != null);
+      for (const job of parsed) {
+        if (seen.has(job.jobId)) continue;
+        seen.add(job.jobId);
+        jobs.push(job);
+      }
+      totalPages = Number(jobsEl?.attrs.total_pages ?? '1') || 1;
+      pages += 1;
+      page += 1;
+    }
+    if (page <= totalPages) truncated = true;
+  }
+  return { jobs, pages, truncated };
+}
+
 function apiBase(): string {
   return (process.env.VWORK_API_BASE?.trim() || DEFAULT_API_BASE).replace(/\/$/, '');
 }
