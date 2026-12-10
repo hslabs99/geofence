@@ -248,7 +248,8 @@ async function seedGateSpeech(): Promise<void> {
        ON CONFLICT (scenario) DO NOTHING`,
       [row.key, row.speech],
     );
-    if (row.key === 'red-5' && inserted > 0) {
+    if (inserted > 0 && (row.key === 'red-5' || row.key === 'red-fail-start')) {
+      const source = row.key === 'red-5' ? 'red-3' : 'red-5';
       await execute(
         `UPDATE tbl_gate_speech AS dest
          SET chime = src.chime,
@@ -257,11 +258,53 @@ async function seedGateSpeech(): Promise<void> {
              play_count = src.play_count,
              gap_seconds = src.gap_seconds
          FROM tbl_gate_speech AS src
-         WHERE dest.scenario = 'red-5'
-           AND src.scenario = 'red-3'`,
+         WHERE dest.scenario = $1
+           AND src.scenario = $2`,
+        [row.key, source],
       );
     }
   }
+  try {
+    await ensureFailStartSpeech();
+  } catch {
+    /* The row is already saved. A later generate still builds the chime and the text. */
+  }
+}
+
+/** Records the fail-to-start line once, using the same voice as the other gates. A chime still plays if the voice call does not. */
+async function ensureFailStartSpeech(): Promise<void> {
+  const rows = await query<{ bytes: number | null; speech_text: string | null; sound: string | null }>(
+    `SELECT COALESCE(octet_length(audio), 0)::int AS bytes, speech_text, sound
+     FROM tbl_gate_speech WHERE scenario = 'red-fail-start'`,
+  );
+  const row = rows[0];
+  if (!row || Number(row.bytes) > 0) return;
+  const sound = storedSound(row.sound);
+  if (sound === 'off' || sound === 'chime') {
+    await ensureAlertAudio('red-fail-start');
+    return;
+  }
+  const speech = row.speech_text?.trim() || '';
+  if (!speech) return;
+  const settings = await query<{ prompt: string | null; voice: string | null; gender: string | null; accent: string | null }>(
+    `SELECT prompt, voice, gender, accent FROM tbl_gate_speech_prompt WHERE id = 1`,
+  );
+  const gender = isGateSpeechGender(settings[0]?.gender?.trim() ?? '')
+    ? (settings[0]?.gender?.trim() as GateSpeechGender)
+    : GATE_SPEECH_GENDER;
+  const accent = isGateSpeechAccent(settings[0]?.accent?.trim() ?? '')
+    ? (settings[0]?.accent?.trim() as GateSpeechAccent)
+    : GATE_SPEECH_ACCENT;
+  const prompt = settings[0]?.prompt?.trim() || GATE_SPEECH_PROMPT;
+  const voice = voiceFor(settings[0]?.voice, gender);
+  const audio = await speak(speech, gateSpeechInstructions(prompt, accent), voice);
+  await execute(
+    `UPDATE tbl_gate_speech
+     SET spoken_text = $2, spoken_prompt = $3, spoken_voice = $4, audio = $5, generated_at = (clock_timestamp() AT TIME ZONE 'UTC')
+     WHERE scenario = $1 AND audio IS NULL`,
+    ['red-fail-start', speech, gateSpeechInstructions(prompt, accent), voice, audio],
+  );
+  await ensureAlertAudio('red-fail-start');
 }
 
 export type GateSpeechSettings = {

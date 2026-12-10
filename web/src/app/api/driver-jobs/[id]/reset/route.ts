@@ -68,7 +68,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
            contains_mog = NULL,
            weighbridge_weight = NULL,
            weighbridge_photo = NULL,
-           field_docket_number = NULL
+           field_docket_number = NULL,
+           truck_rego = NULL,
+           trailer_rego = NULL,
+           custom_fields = NULL,
+           opened_by = NULL
        WHERE id = $1
        RETURNING ${DRIVER_JOB_COLUMNS}`,
       [jobId],

@@ -6,6 +6,7 @@ import { useDriverNavOptional } from '@/components/driver/driver-nav';
 import { nzClockLabel, useLocationAge } from '@/components/driver/useLocationAge';
 import { GEODATA_USER_STORAGE_KEY } from '@/contexts/ViewModeContext';
 import { DriverPlaceBadge, DriverPlacePanel, useDriverPlaceWatch } from '@/components/driver/DriverPlaceBadge';
+import GateSpeechPlayer from '@/components/driver/GateSpeechPlayer';
 import { driverReadRemainSec, driverReadWaitMs } from '@/lib/driver-read-schedule';
 import type { DriverPlace } from '@/lib/driver-place';
 
@@ -375,6 +376,9 @@ export default function LocationServiceStatus({
       <>
         {inline ? button : <div className="flex justify-end px-3 pt-[max(0.4rem,env(safe-area-inset-top))]">{button}</div>}
         {panel}
+        {placeWatch.failStart > 0 ? (
+          <GateSpeechPlayer key={placeWatch.failStart} speechKey="red-fail-start" />
+        ) : null}
         {placeWatch.open ? (
           <DriverPlacePanel
             place={status?.place ?? null}

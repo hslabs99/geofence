@@ -136,6 +136,15 @@ export const GATE_SPEECH_SCENARIOS = [
     speech: 'You have left the winery. End the job.',
     note: 'Played when the truck leaves the winery soft fence after arriving, so the driver ends the job.',
   },
+  {
+    key: 'red-fail-start',
+    alert: 'red',
+    step: 0,
+    label: 'Fail to start job',
+    place: 'Left a winery with no job running',
+    speech: 'You have left the winery. You may have forgotten to start a job.',
+    note: 'Played when the location badge turns red because the truck left a winery and no job is running.',
+  },
 ] as const;
 
 export type GateSpeechScenario = (typeof GATE_SPEECH_SCENARIOS)[number];

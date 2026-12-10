@@ -2,7 +2,7 @@
 
 import { useEffect } from 'react';
 import { playAlertFile } from '@/lib/gate-speech-playback';
-import { gateSpeechKey } from '@/lib/gate-speech-scenarios';
+import { gateSpeechKey, type GateSpeechKey } from '@/lib/gate-speech-scenarios';
 
 /**
  * Plays the fence alert that the truck's GPS has just raised, on the open job screen.
@@ -14,12 +14,15 @@ export default function GateSpeechPlayer({
   step,
   alert,
   remind = false,
+  speechKey,
 }: {
-  step: 2 | 3 | 4 | 5 | null | undefined;
-  alert: 'yellow' | 'red' | null | undefined;
+  step?: 2 | 3 | 4 | 5 | null;
+  alert?: 'yellow' | 'red' | null;
   remind?: boolean;
+  /** A gate alert that is not one of the job steps, such as leaving a winery with no job running. */
+  speechKey?: GateSpeechKey;
 }) {
-  const key = gateSpeechKey(step, alert, remind);
+  const key = speechKey ?? gateSpeechKey(step, alert, remind);
 
   useEffect(() => {
     if (!key) return;

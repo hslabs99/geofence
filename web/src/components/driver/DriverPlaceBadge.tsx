@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   clearPlaceAlert,
+  leftAWinery,
   placeBadgeLetter,
   placeChangeText,
   placeIdentity,
@@ -25,6 +26,7 @@ export function useDriverPlaceWatch(input: {
   const { enabled, who, place, jobRunning } = input;
   const [alert, setAlert] = useState<PlaceAlert | null>(null);
   const [open, setOpen] = useState(false);
+  const [failStart, setFailStart] = useState(0);
 
   useEffect(() => {
     if (!enabled || !who) return;
@@ -52,6 +54,7 @@ export function useDriverPlaceWatch(input: {
     const next = { text, seen: false };
     writePlaceAlert(who, next);
     setAlert(next);
+    if (leftAWinery(previous, place)) setFailStart((count) => count + 1);
   }, [enabled, who, place, jobRunning]);
 
   function openDetail() {
@@ -63,7 +66,7 @@ export function useDriverPlaceWatch(input: {
   }
 
   const flashing = Boolean(alert && !alert.seen && !jobRunning);
-  return { alert, open, setOpen, openDetail, flashing };
+  return { alert, open, setOpen, openDetail, flashing, failStart };
 }
 
 export function DriverPlaceBadge({

@@ -75,6 +75,12 @@ export function placeIdentity(place: DriverPlace): string {
   return `${place.kind}:${place.name.trim().toLowerCase()}`;
 }
 
+/** The truck was in or near a winery, and that place is no longer the current one. */
+export function leftAWinery(previous: DriverPlace, next: DriverPlace): boolean {
+  if (previous.kind !== 'winery' || !previous.name) return false;
+  return placeIdentity(previous) !== placeIdentity(next);
+}
+
 /** Sentence for a fence change while no job is running. */
 export function placeChangeText(previous: DriverPlace, next: DriverPlace): string | null {
   if (placeIdentity(previous) === placeIdentity(next)) return null;
