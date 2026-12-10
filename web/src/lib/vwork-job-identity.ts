@@ -11,7 +11,7 @@ function fieldKey(name: string): string {
  * The incoming driver name is the truck ID we matched the job on. The template also has
  * its own Truck ID field, which is not used to assign the job. That field is filled here
  * with the same truck ID, together with the truck registration and the trailer registration.
- * The registrations come from the truck record. The typed name is the person on this job.
+ * The registrations start from the truck record and may have been corrected on this job. The typed name is the person on this job.
  */
 export async function publishConfirmedJobIdentity(job: DriverJob): Promise<{ sent: boolean; error?: string }> {
   const truckId = (job.truck_id ?? '').trim();

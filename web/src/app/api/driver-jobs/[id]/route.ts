@@ -16,7 +16,7 @@ import { platesToConfirm } from '@/lib/truck-plates';
 import { loadCurrentLocationSettings } from '@/lib/current-location-poll';
 
 /** GET one driver job for the phone job page. */
-export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     await ensureTblDriverJobsSchema();
     const { id } = await params;
@@ -31,7 +31,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     );
     const row = rows[0];
     if (!row) return NextResponse.json({ error: 'Job not found' }, { status: 404 });
-    const plates = row.step_0_click?.trim() ? null : await platesToConfirm(row);
+    const login = new URL(request.url).searchParams.get('login');
+    const plates = row.step_0_click?.trim() ? null : await platesToConfirm(row, login);
     const legs = await readJobLegs(row);
     const driverJobPollSeconds = (await loadCurrentLocationSettings()).driverJobPollSeconds;
     const captureKeys = await captureKeysForJob(row.vwork_account, row.template);

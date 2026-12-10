@@ -4,10 +4,10 @@ import { ensureTblDriverJobsSchema } from '@/lib/ensure-tbl-driver-jobs-schema';
 import { recordDriverClick } from '@/lib/driver-job-log';
 import { DRIVER_JOB_COLUMNS, isPhoneLocalStamp, jobDetailsConfirmed, type DriverJob } from '@/lib/driver-jobs';
 import { staffActorFromBody } from '@/lib/job-actor';
-import { platesForTruckLogin } from '@/lib/truck-plates';
+import { cleanPlate, platesToConfirm, savePlatesForTruckLogin, truckLoginFound } from '@/lib/truck-plates';
 import { publishConfirmedJobIdentity } from '@/lib/vwork-job-identity';
 
-/** POST: step 0. The driver types a name. Registrations come from the truck record and go back to VWork. */
+/** POST: step 0. The driver types a name. Registrations start from the truck record, and the driver can change them. They go back to VWork. */
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     await ensureTblDriverJobsSchema();
@@ -20,8 +20,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const body = (await request.json()) as {
       at?: unknown;
       driverName?: unknown;
+      truckId?: unknown;
       truckRego?: unknown;
       trailerRego?: unknown;
+      login?: unknown;
       control?: unknown;
     };
     const actor = body.control === true ? await staffActorFromBody(body) : null;
@@ -49,27 +51,31 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     if (current.step_1_click?.trim()) {
       return NextResponse.json({ error: 'Job details are locked after the job has started.' }, { status: 409 });
     }
-    if (!current.truck_id?.trim()) {
-      return NextResponse.json({ error: 'This job has no truck ID, so it cannot start.' }, { status: 409 });
+    const typedTruckId = typeof body.truckId === 'string' ? body.truckId.trim().slice(0, 50) : '';
+    const truckId = typedTruckId || current.truck_id?.trim() || '';
+    if (!truckId) {
+      return NextResponse.json({ error: 'Enter the truck ID.' }, { status: 400 });
     }
-    const plates = await platesForTruckLogin(current.truck_id);
-    if (!plates.truckRego) {
-      return NextResponse.json(
-        { error: 'This truck has no registration. Add the truck registration on the truck before this job can start.' },
-        { status: 409 },
-      );
+    const login = typeof body.login === 'string' ? body.login.trim() : '';
+    const plates = await platesToConfirm(current, login);
+    const typedTruck = cleanPlate(typeof body.truckRego === 'string' ? body.truckRego : '').slice(0, 20);
+    const truckRego = typedTruck || plates.truckRego;
+    if (!truckRego) {
+      return NextResponse.json({ error: 'Enter the truck registration.' }, { status: 400 });
     }
-    const trailer = plates.trailerRego || 'NA';
+    const typedTrailer = typeof body.trailerRego === 'string' ? cleanPlate(body.trailerRego).slice(0, 20) : plates.trailerRego;
+    const trailer = typedTrailer || 'NA';
 
     const rows = await query<DriverJob>(
       `UPDATE tbl_driver_jobs
        SET step_0_click = CAST($2 AS timestamp without time zone),
            confirmed_driver = $3,
            truck_rego = $4,
-           trailer_rego = $5
+           trailer_rego = $5,
+           truck_id = $6
        WHERE id = $1 AND step_1_click IS NULL
        RETURNING ${DRIVER_JOB_COLUMNS}`,
-      [jobId, at, driverName, plates.truckRego, trailer],
+      [jobId, at, driverName, truckRego, trailer, truckId],
     );
     const row = rows[0];
     if (!row) return NextResponse.json({ error: 'Job details are locked after the job has started.' }, { status: 409 });
@@ -78,16 +84,16 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     if (!published.sent) {
       await query(
         `UPDATE tbl_driver_jobs
-         SET step_0_click = NULL, confirmed_driver = NULL, truck_rego = NULL, trailer_rego = NULL
+         SET step_0_click = NULL, confirmed_driver = NULL, truck_rego = NULL, trailer_rego = NULL, truck_id = $2
          WHERE id = $1 AND step_1_click IS NULL`,
-        [jobId],
+        [jobId, current.truck_id],
       );
       return NextResponse.json(
         { error: published.error ?? 'VWork did not take the truck ID, driver name, and registrations.' },
         { status: 502 },
       );
     }
-    const detail = [current.truck_id?.trim() || '', driverName, plates.truckRego, trailer].filter(Boolean).join(' · ');
+    const detail = [truckId, driverName, truckRego, trailer].filter(Boolean).join(' · ');
     try {
       await recordDriverClick({
         driverJobId: jobId,
@@ -100,6 +106,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     } catch {
       // The confirmation is already stored. The log can be rebuilt from it.
     }
+    const saveToLogin = await truckLoginFound(login);
+    await savePlatesForTruckLogin(
+      saveToLogin ? login : current.truck_id,
+      { truckRego, trailerRego: trailer === 'NA' ? '' : trailer },
+      saveToLogin ? null : current.imei,
+    );
     return NextResponse.json({ row, confirmed: jobDetailsConfirmed(row) });
   } catch (err) {
     const code = (err as { code?: string }).code;

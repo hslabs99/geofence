@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
 import LocationServiceStatus from '@/components/LocationServiceStatus';
 import ApproachMeters, { useJobApproach } from '@/components/driver/ApproachMeters';
@@ -138,14 +138,27 @@ function ConfirmJobDetails({
   plates: SuggestedPlates | null;
   watch: boolean;
   saving: boolean;
-  onConfirm: (values: { driverName: string }) => void;
+  onConfirm: (values: { driverName: string; truckId: string; truckRego: string; trailerRego: string }) => void;
 }) {
   const confirmed = jobDetailsConfirmed(job);
   const [driverName, setDriverName] = useState('');
-  const truckRego = plates?.truckRego?.trim() ?? '';
-  const trailerRego = plates?.trailerRego?.trim() || 'NA';
-  const truckId = job.truck_id?.trim() ?? '';
-  const ready = driverName.trim() !== '' && truckRego !== '' && truckId !== '';
+  const [truckId, setTruckId] = useState(job.truck_id?.trim() ?? '');
+  const [truckRego, setTruckRego] = useState(plates?.truckRego?.trim() ?? '');
+  const [trailerRego, setTrailerRego] = useState(plates?.trailerRego?.trim() || 'NA');
+  const truckIdEdited = useRef(false);
+  const truckEdited = useRef(false);
+  const trailerEdited = useRef(false);
+  useEffect(() => {
+    if (!truckIdEdited.current) setTruckId(job.truck_id?.trim() ?? '');
+  }, [job.truck_id]);
+  useEffect(() => {
+    if (!plates) return;
+    if (!truckEdited.current) setTruckRego(plates.truckRego.trim());
+    if (!trailerEdited.current) setTrailerRego(plates.trailerRego.trim() || 'NA');
+  }, [plates]);
+  const truckKey = truckId.trim();
+  const truckPlate = truckRego.trim();
+  const ready = driverName.trim() !== '' && truckPlate !== '' && truckKey !== '';
 
   if (confirmed) {
     const summary = [job.truck_id, job.confirmed_driver, job.truck_rego, job.trailer_rego]
@@ -166,14 +179,32 @@ function ConfirmJobDetails({
       onSubmit={(event) => {
         event.preventDefault();
         if (!ready || watch || saving) return;
-        onConfirm({ driverName: driverName.trim() });
+        onConfirm({
+          driverName: driverName.trim(),
+          truckId: truckKey,
+          truckRego: truckPlate,
+          trailerRego: trailerRego.trim() || 'NA',
+        });
       }}
     >
       <p className="text-lg font-semibold text-[#1c2430]">Step 0 · Confirm job details</p>
       <p className="mt-1 text-sm leading-snug text-[#667085]">
-        Enter your name for this job. The truck ID, truck registration, and trailer registration go back to VWork.
+        Enter your name. The truck ID and the registrations start from this job and the truck, and can be changed. They go back to VWork.
       </p>
-      <p className="mt-3 text-sm text-[#344054]">Truck ID {truckId || 'is missing, so this job cannot start.'}</p>
+      <label className="mt-3 block text-xs font-medium uppercase tracking-wide text-[#667085]">
+        Truck ID
+        <input
+          value={truckId}
+          onChange={(event) => {
+            truckIdEdited.current = true;
+            setTruckId(event.target.value);
+          }}
+          disabled={watch || saving}
+          maxLength={50}
+          autoCapitalize="characters"
+          className="mt-1 h-12 w-full rounded-xl border border-[#d0d5dd] px-3 text-base font-semibold normal-case tracking-normal text-[#1c2430] disabled:bg-[#f2f4f7]"
+        />
+      </label>
       <label className="mt-3 block text-xs font-medium uppercase tracking-wide text-[#667085]">
         Driver name
         <input
@@ -184,16 +215,34 @@ function ConfirmJobDetails({
           className="mt-1 h-12 w-full rounded-xl border border-[#d0d5dd] px-3 text-base font-normal normal-case tracking-normal text-[#1c2430] disabled:bg-[#f2f4f7]"
         />
       </label>
-      <div className="mt-3">
-        <p className="text-xs font-medium uppercase tracking-wide text-[#667085]">Truck registration</p>
-        <p className={`mt-1 text-base font-semibold ${truckRego ? 'text-[#1c2430]' : 'text-[#b42318]'}`}>
-          {truckRego || 'Not set on this truck'}
-        </p>
-      </div>
-      <div className="mt-3">
-        <p className="text-xs font-medium uppercase tracking-wide text-[#667085]">Trailer registration</p>
-        <p className="mt-1 text-base font-semibold text-[#1c2430]">{trailerRego}</p>
-      </div>
+      <label className="mt-3 block text-xs font-medium uppercase tracking-wide text-[#667085]">
+        Truck registration
+        <input
+          value={truckRego}
+          onChange={(event) => {
+            truckEdited.current = true;
+            setTruckRego(event.target.value);
+          }}
+          disabled={watch || saving}
+          maxLength={20}
+          autoCapitalize="characters"
+          className="mt-1 h-12 w-full rounded-xl border border-[#d0d5dd] px-3 text-base font-semibold normal-case tracking-normal text-[#1c2430] disabled:bg-[#f2f4f7]"
+        />
+      </label>
+      <label className="mt-3 block text-xs font-medium uppercase tracking-wide text-[#667085]">
+        Trailer registration
+        <input
+          value={trailerRego}
+          onChange={(event) => {
+            trailerEdited.current = true;
+            setTrailerRego(event.target.value);
+          }}
+          disabled={watch || saving}
+          maxLength={20}
+          autoCapitalize="characters"
+          className="mt-1 h-12 w-full rounded-xl border border-[#d0d5dd] px-3 text-base font-semibold normal-case tracking-normal text-[#1c2430] disabled:bg-[#f2f4f7]"
+        />
+      </label>
       <button
         type="submit"
         disabled={!ready || watch || saving}
@@ -250,7 +299,9 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
   useEffect(() => {
     let cancelled = false;
     setCaptureKeys(null);
-    fetch(`/api/driver-jobs/${encodeURIComponent(id)}`, { cache: 'no-store' })
+    const login = nav.email?.trim() || nav.driverName?.trim() || '';
+    const jobUrl = `/api/driver-jobs/${encodeURIComponent(id)}${login ? `?login=${encodeURIComponent(login)}` : ''}`;
+    fetch(jobUrl, { cache: 'no-store' })
       .then(async (r) => {
         const data = await r.json();
         if (!r.ok) throw new Error(data?.error ?? r.statusText);
@@ -286,7 +337,7 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
     return () => {
       cancelled = true;
     };
-  }, [id]);
+  }, [id, nav.email, nav.driverName]);
 
   useEffect(() => {
     if (watch || control || !id) return;
@@ -415,7 +466,7 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
     return actor ? { control: true, actor } : {};
   }
 
-  async function confirmDetails(values: { driverName: string }) {
+  async function confirmDetails(values: { driverName: string; truckId: string; truckRego: string; trailerRego: string }) {
     if (!job || watch) return;
     if (control && !staffActorPayload()) {
       setError('Sign in as an admin to control this job.');
@@ -429,6 +480,7 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...values,
+          login: nav.email?.trim() || nav.driverName?.trim() || '',
           at: phoneLocalStamp(),
           ...staffFields(),
         }),
