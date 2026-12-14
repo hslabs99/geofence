@@ -1,6 +1,7 @@
 import { query } from '@/lib/db';
 import { loadCurrentLocationSettings } from '@/lib/current-location-poll';
 import { completedGateCount, fenceGpsAtClick, isPhoneLocalStamp, type DriverJob, type GateFenceKind, type JobLegs } from '@/lib/driver-jobs';
+import type { GateSpeechKey } from '@/lib/gate-speech-scenarios';
 
 /**
  * Shown on step 1 when the truck is outside the winery and no earlier GPS departure is available.
@@ -34,6 +35,11 @@ export type GateProximity = {
   fetchedAt: string | null;
   /** Set when a click now would be a false fence transition. */
   warning: string | null;
+  /**
+   * Spoken alert that replaces the step colour while Arrive vineyard is still open.
+   * Set only after a hard vineyard visit. Empty for every other gate.
+   */
+  speechKey?: GateSpeechKey | null;
 };
 
 type FixRow = {
@@ -129,6 +135,35 @@ export function fenceProximity(
   return null;
 }
 
+/**
+ * Speech for an untapped Arrive vineyard after the track has been inside the hard fence.
+ * Soft band: ask if they are leaving. Outside that band: they have left.
+ * The flag clears on the next approach, so a later soft entry is an arrival again.
+ * A visit that never enters the hard fence keeps the normal arrival clip.
+ * Step 2 is not saved.
+ */
+export function unregisteredVineyardSpeech(metersList: (number | null)[], limitMeters: number): GateSpeechKey | null {
+  let armed = false;
+  let left = false;
+  let known: number | null = null;
+  for (const meters of metersList) {
+    if (meters == null) continue;
+    known = meters;
+    if (meters === 0) {
+      armed = true;
+      left = false;
+    } else if (meters <= limitMeters) {
+      left = false;
+    } else if (armed) {
+      left = true;
+      armed = false;
+    }
+  }
+  if (known == null || known === 0) return null;
+  if (known <= limitMeters) return armed ? 'leaving-vineyard' : null;
+  return left ? 'red-3' : null;
+}
+
 function readingFromFixes(step: 2 | 3 | 4, target: 'vineyard' | 'winery', fence: string, limitMeters: number, fixes: FixRow[]): GateProximity {
   const latest = fixes.length > 0 ? fixes[fixes.length - 1] : null;
   const meters = latest?.meters == null ? null : Number(latest.meters);
@@ -164,6 +199,7 @@ function readingFromFixes(step: 2 | 3 | 4, target: 'vineyard' | 'winery', fence:
     gpstimeNz: latest?.gpstime_nz ?? null,
     fetchedAt: latest?.polltime ?? null,
     warning: warningFor(step, target, fence, meters, inside, beenInside, limitMeters),
+    speechKey: step === 2 ? unregisteredVineyardSpeech(fixes.map((fix) => (fix.meters == null ? null : Number(fix.meters))), limitMeters) : null,
   };
 }
 
@@ -1154,6 +1190,33 @@ const REWIND_COPY: Record<2 | 3 | 4 | 5, { message: string; fence: string; now: 
 };
 
 /**
+ * Fence clock a late tap can wind back to.
+ * The ordinary clock is the hard crossing nearest the tap, after the previous gate and before the tap.
+ * Depart vineyard adds one case: Arrive vineyard was wound onto the only inside fix, so that clock
+ * is both the arrival and the last point inside. The leave offered then is the first later fix
+ * outside the polygon. A leave earlier than the stored arrival is left as it is.
+ */
+function rewindFenceClock(input: {
+  step: 2 | 3 | 4 | 5;
+  fixes: { at: string; meters: number | null }[];
+  limitMeters: number;
+  clickAt: string;
+  previousAt: string;
+}): string | null {
+  const edge = input.step === 3 || input.step === 5 ? 'leave' : 'enter';
+  const hardAt = fenceGpsAtClick(input.fixes, input.limitMeters, input.clickAt, edge).hardAt;
+  if (hardAt && hardAt < input.clickAt && (!input.previousAt || hardAt > input.previousAt)) return hardAt;
+  if (input.step !== 3 || !hardAt || !input.previousAt || hardAt !== input.previousAt || hardAt >= input.clickAt) return null;
+  for (const fix of input.fixes) {
+    const at = fix.at?.trim() ?? '';
+    if (!at || fix.meters == null) continue;
+    if (at <= input.previousAt || at >= input.clickAt) continue;
+    if (fix.meters > 0) return at;
+  }
+  return null;
+}
+
+/**
  * Hard fence time to offer when a tap is outside the soft band.
  * Arrive uses the hard entrance nearest the tap. Depart and end use the hard exit nearest the tap.
  * Nothing is offered while the truck is still in or near the fence, or when that crossing is not
@@ -1169,11 +1232,8 @@ export function rewindOfferFromFixes(input: {
 }): RewindOffer | null {
   const near = input.currentMeters != null && input.currentMeters <= input.limitMeters;
   if (near) return null;
-  const edge = input.step === 3 || input.step === 5 ? 'leave' : 'enter';
-  const hardAt = fenceGpsAtClick(input.fixes, input.limitMeters, input.clickAt, edge).hardAt;
+  const hardAt = rewindFenceClock(input);
   if (!hardAt) return null;
-  if (hardAt >= input.clickAt) return null;
-  if (input.previousAt && hardAt <= input.previousAt) return null;
   const copy = REWIND_COPY[input.step];
   const away =
     input.currentMeters != null && input.currentMeters > input.limitMeters

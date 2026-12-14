@@ -1,5 +1,5 @@
 import { query } from '@/lib/db';
-import { guessFenceKind, resolveDriverPlace, type DriverPlace } from '@/lib/driver-place';
+import { guessFenceKind, resolveDriverPlace, wineryLeaveFromTrack, type DriverPlace } from '@/lib/driver-place';
 
 type KindName = { name: string | null; kind: string | null; weight: number | string | null };
 
@@ -85,6 +85,43 @@ export function fenceKindIndex(): Promise<Map<string, 'winery' | 'vineyard'>> {
       kindFlight = null;
     });
   return kindFlight;
+}
+
+/**
+ * A winery the truck has left in the last 12 hours, with no later return.
+ * The clock is the first fix of the current place. Still being in or near the winery returns nothing.
+ */
+export async function recentWineryLeave(imei: string): Promise<{ name: string; at: string } | null> {
+  const key = imei.trim();
+  if (!key) return null;
+  try {
+    const bounds = await query<{ bound: string | null }>(
+      `SELECT to_char(timezone('Pacific/Auckland', clock_timestamp()) - interval '12 hours', 'YYYY-MM-DD HH24:MI:SS') AS bound`,
+    );
+    const notBefore = bounds[0]?.bound?.trim() ?? '';
+    if (!notBefore) return null;
+    const rows = await query<{ fencename: string | null; softfencename: string | null; gpstime_nz: string | null }>(
+      `SELECT fencename,
+              softfencename,
+              to_char(gpstime_nz, 'YYYY-MM-DD HH24:MI:SS') AS gpstime_nz
+       FROM tbl_current_locations
+       WHERE btrim(imei) = $1
+         AND gpstime_nz IS NOT NULL
+         AND gpstime_nz >= $2::timestamp
+       ORDER BY gpstime_nz DESC, id DESC
+       LIMIT 400`,
+      [key, notBefore],
+    );
+    const track: { place: DriverPlace; at: string }[] = [];
+    for (const row of rows) {
+      const place = await driverPlaceForFences(row.fencename, row.softfencename);
+      if (!place) continue;
+      track.push({ place, at: row.gpstime_nz?.trim() || '' });
+    }
+    return wineryLeaveFromTrack(track, notBefore);
+  } catch {
+    return null;
+  }
 }
 
 export async function driverPlaceForFences(

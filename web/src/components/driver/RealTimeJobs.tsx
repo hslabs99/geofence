@@ -7,7 +7,10 @@ import { locationAgeSeconds } from '@/components/driver/useLocationAge';
 import {
   DRIVER_GATES,
   completedGateCount,
+  gateChoiceDetail,
   gateClock,
+  gateJobSummaries,
+  type GateChoiceEvent,
   gateManual,
   jobDetailsConfirmed,
   minutesBetween,
@@ -419,6 +422,8 @@ function JobRow({ job }: { job: LiveDriverJob }) {
   const status = finished ? 'Finished' : jobMode(done) ?? (stage ? stage.label.replace('\n', ' ') : done === 0 ? 'Not started' : 'Open');
   const [openDetail, setOpenDetail] = useState(false);
   const [logOpen, setLogOpen] = useState(false);
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  const [choiceByStep, setChoiceByStep] = useState<Map<number, string | null> | null>(null);
   const [elapsed, setElapsed] = useState('00:00');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const running = job.diversion;
@@ -499,6 +504,43 @@ function JobRow({ job }: { job: LiveDriverJob }) {
     const id = setInterval(() => setNowMs(Date.now()), 30_000);
     return () => clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    if (!summaryOpen) return;
+    let cancelled = false;
+    fetch(`/api/driver-jobs/${job.id}/log`, { cache: 'no-store' })
+      .then(async (response) => {
+        const data = (await response.json()) as { events?: GateChoiceEvent[]; error?: string };
+        if (!response.ok) throw new Error(data.error ?? response.statusText);
+        return Array.isArray(data.events) ? data.events : [];
+      })
+      .then((events) => {
+        if (cancelled) return;
+        const next = new Map<number, string | null>();
+        for (const gate of [1, 2, 3, 4, 5]) {
+          const stored =
+            gate === 1
+              ? job.step_1_click
+              : gate === 2
+                ? job.step_2_click
+                : gate === 3
+                  ? job.step_3_click
+                  : gate === 4
+                    ? job.step_4_click
+                    : job.step_5_click;
+          next.set(gate, gateChoiceDetail(events, gate, stored?.trim() || null));
+        }
+        setChoiceByStep(next);
+      })
+      .catch(() => {
+        if (!cancelled) setChoiceByStep(new Map());
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [summaryOpen, job.id, job.step_1_click, job.step_2_click, job.step_3_click, job.step_4_click, job.step_5_click]);
+
+  const summary = gateJobSummaries(job, choiceByStep, job.place.ghost);
 
   return (
     <article className="relative overflow-hidden rounded-lg border border-zinc-200 bg-white dark:border-zinc-700 dark:bg-zinc-900">
@@ -627,6 +669,14 @@ function JobRow({ job }: { job: LiveDriverJob }) {
               {alertText}
             </p>
           ) : null}
+          <button
+            type="button"
+            onClick={() => setSummaryOpen((open) => !open)}
+            aria-expanded={summaryOpen}
+            className="mt-1 w-fit rounded border border-[#175cd3] bg-white px-2 py-1 text-left text-[11px] font-semibold text-[#175cd3] hover:bg-[#eff4ff]"
+          >
+            {summaryOpen ? 'Hide job summary' : 'Show Job Summary'}
+          </button>
         </div>
         <div className="min-w-0 flex-1">
       <GateTrack
@@ -647,6 +697,59 @@ function JobRow({ job }: { job: LiveDriverJob }) {
       />
         </div>
       </div>
+      {summaryOpen && (
+        <div className="border-t border-[#e4e7ec] bg-white px-3 py-3 dark:border-zinc-700 dark:bg-zinc-900">
+          <p className="mb-2 text-xs font-semibold text-zinc-800 dark:text-zinc-100">Job summary</p>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[52rem] text-left text-xs">
+              <thead>
+                <tr className="border-b border-zinc-200 text-[11px] font-medium text-zinc-500">
+                  <th className="px-2 py-1.5">Gate</th>
+                  <th className="px-2 py-1.5">GPS event</th>
+                  <th className="px-2 py-1.5">GPS time</th>
+                  <th className="px-2 py-1.5">Driver event</th>
+                  <th className="px-2 py-1.5">Driver time</th>
+                  <th className="px-2 py-1.5">Final</th>
+                  <th className="px-2 py-1.5">Using</th>
+                </tr>
+              </thead>
+              <tbody>
+                {summary.map((row) => (
+                  <tr key={row.step} className="border-b border-zinc-100 align-top">
+                    <td className="whitespace-nowrap px-2 py-2 font-medium text-zinc-800 dark:text-zinc-100">
+                      {row.step}. {row.title}
+                    </td>
+                    <td className="px-2 py-2 text-blue-800">
+                      {row.gps.map((item) => (
+                        <span key={`${item.event}-${item.time}`} className="block">
+                          {item.event}
+                        </span>
+                      ))}
+                    </td>
+                    <td className="px-2 py-2 tabular-nums text-blue-800">
+                      {row.gps.map((item) => (
+                        <span key={`${item.event}-${item.time}`} className="block">
+                          {item.time}
+                        </span>
+                      ))}
+                    </td>
+                    <td className="px-2 py-2 text-zinc-800 dark:text-zinc-100">{row.driver?.event ?? ''}</td>
+                    <td className="px-2 py-2 tabular-nums text-zinc-800 dark:text-zinc-100">{row.driver?.time ?? ''}</td>
+                    <td className="px-2 py-2 tabular-nums font-semibold text-green-900 dark:text-green-400">{row.finalTime ?? ''}</td>
+                    <td className="px-2 py-2">
+                      {row.using === 'gps' ? <span className="font-semibold text-[#1f9d55]">✓ GPS</span> : null}
+                      {row.using === 'tap' ? <span className="text-zinc-500">Tap</span> : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-2 text-[11px] text-zinc-500">
+            Final is the time sent to analytics. ✓ GPS means that time is a fence clock. Tap means the driver’s own tap was kept.
+          </p>
+        </div>
+      )}
       {logOpen && (
         <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/45 p-4" role="dialog" aria-modal="true">
           <div className="flex max-h-[80vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl bg-white shadow-xl">
@@ -771,6 +874,7 @@ export default function RealTimeJobs() {
         The grey GPS truck follows the fences on its own. Click the vineyard zone or the winery zone for the last GPS point, the soft and hard crossings, and a map link. Click either truck for that same GPS picture. The link in the box opens the fix in a new tab. The vineyard and the winery each have a soft container and a hard container on that line. The truck drives into the soft container when it is near the fence, then fully into the hard container when it is inside. A soft crossing and a hard crossing are stamped in that container. After the truck leaves the vineyard, including a soft visit, it sits on the road between the vineyard and the winery. End job is prompted after a soft or hard leave, and also when a manual arrival then drives further away from the winery.
         A recorded tap is Hard inside the fence, Soft inside the soft band, and Manual only when the truck is outside the soft fence as well.
         The clock in the circle is the button tap. The clock under Soft or Hard is the GPS time for that fence. Winding a vineyard exit or a winery exit back to the hard fence stores that exit as hard. End job keeps the tap time, and the hard-fence leave shows beside it once the truck is outside the winery, including when that leave is after the tap. Click a gate circle for the fence GPS times and the gap to the button tap. Click the same circle, zone, or truck again to close the box, or click elsewhere.
+        Show Job Summary, under the live place, lists each gate’s GPS event and time, the driver’s tap, and the final time sent to analytics. ✓ GPS means the final time is a fence clock.
         Step 1 shows the day and date the job started. Each row shows the last GPS point received for that truck. Once the job has finished, that time stops at the end of the job, so a later ping on the same truck does not move it. Current location opens the latest stored fix for that IMEI in a new Google Maps tab, including when the job has not started. The ring at the top right counts down to the next refresh, 3 seconds after each TrackSolid location fetch. Refresh now loads the list immediately.
         Filter by mode together with a vineyard or winery to see what is about to arrive. Live trucks are listed first, then finished jobs with the latest ending time first.
       </p>

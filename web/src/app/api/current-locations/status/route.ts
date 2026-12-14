@@ -7,7 +7,7 @@ import {
   loadCurrentLocationSettings,
   type CurrentLocationRow,
 } from '@/lib/current-location-poll';
-import { driverHasRunningJob, driverPlaceForFences } from '@/lib/driver-fence-place';
+import { driverHasRunningJob, driverPlaceForFences, recentWineryLeave } from '@/lib/driver-fence-place';
 
 /** GET ?truck=&email=&name= — poll status, plus this login's reading when the truck is known. */
 export async function GET(request: Request) {
@@ -53,6 +53,7 @@ export async function GET(request: Request) {
       imei: imei ?? truckRow?.imei,
       trucks: [truckRow?.truck_id, deviceName, truck],
     });
+    const wineryLeave = jobRunning || !imei ? null : await recentWineryLeave(imei);
     return NextResponse.json({
       running: schedule.running,
       intervalSeconds: schedule.intervalSeconds,
@@ -69,6 +70,7 @@ export async function GET(request: Request) {
       latest: rows.latest,
       place,
       jobRunning,
+      wineryLeave,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

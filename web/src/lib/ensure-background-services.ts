@@ -28,7 +28,7 @@ export function driverServiceStatus(): DriverServiceRow[] {
   return STEPS.map(([name, isRunning]) => ({ name, running: isRunning() }));
 }
 
-async function startStopped(): Promise<DriverServiceStart> {
+async function startStopped(source: string): Promise<DriverServiceStart> {
   const started: string[] = [];
   const errors: string[] = [];
   for (const [name, isRunning, start] of STEPS) {
@@ -40,18 +40,22 @@ async function startStopped(): Promise<DriverServiceStart> {
       errors.push(`${name}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
-  if (errors.length > 0) console.error('[services] driver auto-start failed', errors.join('; '));
-  else if (started.length > 0) console.info(`[services] driver app started ${started.join(', ')}`);
+  if (errors.length > 0) console.error(`[services] ${source} auto-start failed`, errors.join('; '));
+  else if (started.length > 0) console.info(`[services] ${source} started ${started.join(', ')}`);
   return { services: driverServiceStatus(), started, errors };
 }
 
-/** Start any stopped polls. A driver login waits on this. A manual stop stays until the next login. */
-export function ensureDriverServices(): Promise<DriverServiceStart> {
+/**
+ * Start any stopped polls. The driver app calls this at sign-in.
+ * The real-time jobs screen calls it whenever that screen is open, so a lunch stop
+ * still leaves a current GPS fix when someone looks.
+ */
+export function ensureDriverServices(source = 'driver app'): Promise<DriverServiceStart> {
   if (process.env.NEXT_PHASE === 'phase-production-build') {
     return Promise.resolve({ services: driverServiceStatus(), started: [], errors: [] });
   }
   if (!inflight) {
-    inflight = startStopped().finally(() => {
+    inflight = startStopped(source).finally(() => {
       inflight = null;
     });
   }

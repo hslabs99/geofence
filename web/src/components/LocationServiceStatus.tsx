@@ -40,6 +40,7 @@ type Status = {
   latest: Row | null;
   place?: DriverPlace | null;
   jobRunning?: boolean;
+  wineryLeave?: { name: string; at: string } | null;
   error?: string;
 };
 
@@ -115,10 +116,14 @@ export default function LocationServiceStatus({
       ? status?.truck?.gpstime_nz || status?.truck?.gpstime || null
       : status?.truck?.gpstime_nz || status?.latest?.gpstime_nz || null;
 
-  const hidden = variant === 'phone' && (pathname === '/driver' || pathname === '/driver/install' || pathname === '/driver/gps');
   const onJob = /^\/driver\/job\//.test(pathname);
   const onJobsList = pathname === '/driver/home';
-  const idle = hidden || (variant === 'phone' && !inline && (onJob || onJobsList));
+  const inDriverApp = pathname === '/driver' || pathname.startsWith('/driver/');
+  const signedOut = variant === 'phone' && (pathname === '/driver' || pathname === '/driver/install');
+  const pageShowsOwnMeter = onJob || onJobsList || pathname === '/driver/gps';
+  const concealed = variant === 'phone' && !inline && pageShowsOwnMeter;
+  const idle = signedOut;
+  const speakLeave = variant === 'phone' && !inline && inDriverApp && !signedOut;
 
   useEffect(() => {
     if (idle) return;
@@ -194,10 +199,10 @@ export default function LocationServiceStatus({
   }, [idle, login.email, login.name, login.truck, variant]);
 
   useEffect(() => {
-    if (idle || variant !== 'phone') return;
+    if (idle || concealed || variant !== 'phone') return;
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
-  }, [idle, variant]);
+  }, [concealed, idle, variant]);
 
   const who = (login.email || login.name || login.truck).trim();
   const placeWatch = useDriverPlaceWatch({
@@ -205,10 +210,25 @@ export default function LocationServiceStatus({
     who,
     place: status?.place ?? null,
     jobRunning: status?.jobRunning === true,
+    wineryLeave: status?.jobRunning ? null : (status?.wineryLeave ?? null),
+    speak: speakLeave,
   });
   const readAt = status?.truck?.gpstime_nz || status?.truck?.gpstime || null;
 
   if (idle) return null;
+
+  const leaveSpeech = speakLeave && placeWatch.failStart > 0 ? (
+    <GateSpeechPlayer key={placeWatch.failStart} speechKey="red-fail-start" />
+  ) : null;
+  const placePanel = placeWatch.open ? (
+    <DriverPlacePanel
+      place={status?.place ?? null}
+      alert={placeWatch.alert}
+      jobRunning={status?.jobRunning === true}
+      readAt={readAt}
+      onClose={() => placeWatch.setOpen(false)}
+    />
+  ) : null;
 
   const running = status?.running === true;
   const label = variant === 'phone' ? (running ? 'GPS polling' : 'GPS stopped') : running ? 'Service running' : 'Service stopped';
@@ -374,20 +394,14 @@ export default function LocationServiceStatus({
   if (variant === 'phone') {
     return (
       <>
-        {inline ? button : <div className="flex justify-end px-3 pt-[max(0.4rem,env(safe-area-inset-top))]">{button}</div>}
-        {panel}
-        {placeWatch.failStart > 0 ? (
-          <GateSpeechPlayer key={placeWatch.failStart} speechKey="red-fail-start" />
-        ) : null}
-        {placeWatch.open ? (
-          <DriverPlacePanel
-            place={status?.place ?? null}
-            alert={placeWatch.alert}
-            jobRunning={status?.jobRunning === true}
-            readAt={readAt}
-            onClose={() => placeWatch.setOpen(false)}
-          />
-        ) : null}
+        {leaveSpeech}
+        {concealed ? null : (
+          <>
+            {inline ? button : <div className="flex justify-end px-3 pt-[max(0.4rem,env(safe-area-inset-top))]">{button}</div>}
+            {panel}
+            {placePanel}
+          </>
+        )}
       </>
     );
   }

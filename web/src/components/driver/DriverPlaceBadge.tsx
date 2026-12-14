@@ -1,16 +1,16 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   clearPlaceAlert,
-  leftAWinery,
   placeBadgeLetter,
   placeChangeText,
   placeIdentity,
   readDriverPlace,
   readPlaceAlert,
   whereText,
+  wineryLeaveToken,
   writeDriverPlace,
   writePlaceAlert,
   type DriverPlace,
@@ -22,11 +22,16 @@ export function useDriverPlaceWatch(input: {
   who: string;
   place: DriverPlace | null;
   jobRunning: boolean;
+  /** A winery departure in the recent GPS track. The phone speaks once for each departure. */
+  wineryLeave?: { name: string; at: string } | null;
+  /** The shell speaks. A screen's own meter only updates the badge. */
+  speak?: boolean;
 }) {
-  const { enabled, who, place, jobRunning } = input;
+  const { enabled, who, place, jobRunning, wineryLeave, speak = true } = input;
   const [alert, setAlert] = useState<PlaceAlert | null>(null);
   const [open, setOpen] = useState(false);
   const [failStart, setFailStart] = useState(0);
+  const badgeLeave = useRef('');
 
   useEffect(() => {
     if (!enabled || !who) return;
@@ -54,8 +59,34 @@ export function useDriverPlaceWatch(input: {
     const next = { text, seen: false };
     writePlaceAlert(who, next);
     setAlert(next);
-    if (leftAWinery(previous, place)) setFailStart((count) => count + 1);
   }, [enabled, who, place, jobRunning]);
+
+  useEffect(() => {
+    if (!enabled || !who || jobRunning || !wineryLeave?.name || !wineryLeave.at) return;
+    const token = `${wineryLeave.name}\n${wineryLeave.at}`;
+    const text = `You do not have a job running, but you have just left the ${wineryLeave.name}.`;
+    if (badgeLeave.current !== token) {
+      badgeLeave.current = token;
+      const stored = readPlaceAlert(who);
+      const next = stored?.text === text && stored.seen ? stored : { text, seen: false };
+      if (next.seen !== true) writePlaceAlert(who, next);
+      setAlert(next);
+    }
+    if (!speak) return;
+    let spoken = '';
+    try {
+      spoken = sessionStorage.getItem(wineryLeaveToken(who)) ?? '';
+    } catch {
+      spoken = '';
+    }
+    if (spoken === token) return;
+    try {
+      sessionStorage.setItem(wineryLeaveToken(who), token);
+    } catch {
+      /* this departure still speaks once while the app is open */
+    }
+    setFailStart((count) => count + 1);
+  }, [enabled, who, jobRunning, speak, wineryLeave?.name, wineryLeave?.at]);
 
   function openDetail() {
     setOpen(true);

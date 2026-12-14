@@ -15,6 +15,8 @@ export type ApproachReading = {
   proximity?: 'yellow' | 'red' | null;
   crossedAt?: string | null;
   remind?: boolean;
+  /** Set while Arrive vineyard is still open and GPS has already been inside the hard fence. */
+  speechKey?: 'leaving-vineyard' | 'red-3' | string | null;
   limitMeters?: number;
   gpstimeNz?: string | null;
   fetchedAt?: string | null;
@@ -83,6 +85,8 @@ export default function ApproachMeters({
   }
 
   const leaving = reading?.step === 3;
+  const unregisteredLeave = reading?.speechKey === 'leaving-vineyard';
+  const unregisteredLeft = reading?.speechKey === 'red-3';
   const ending = reading?.step === 5;
   const onSite =
     ending &&
@@ -121,8 +125,12 @@ export default function ApproachMeters({
       )}
       {!loading && !reading?.error && (
         <p className="mt-1 text-sm text-[#475467]">
-          {onSite
-            ? 'Inside the soft fence. End the job when you leave.'
+          {unregisteredLeave
+            ? 'Are you leaving the vineyard?'
+            : unregisteredLeft
+              ? 'You have left the vineyard.'
+              : onSite
+                ? 'Inside the soft fence. End the job when you leave.'
             : reading?.inside
               ? leaving
                 ? 'Leave the vineyard before tapping depart.'

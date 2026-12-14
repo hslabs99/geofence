@@ -767,6 +767,11 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
             step={approach.reading?.step}
             alert={approach.reading?.proximity ?? null}
             remind={approach.reading?.remind === true}
+            speechKey={
+              approach.reading?.speechKey === 'leaving-vineyard' || approach.reading?.speechKey === 'red-3'
+                ? approach.reading.speechKey
+                : undefined
+            }
           />
           {view === 'log' ? (
           <>
@@ -869,7 +874,13 @@ export default function DriverJobScreen({ id: idProp, mode = null }: { id?: stri
                     <ProximityMark
                       kind={marker}
                       reminded={approach.reading?.remind === true}
-                      title={gate.step === 5 && marker === 'red' ? 'You have left the winery. End the job.' : undefined}
+                      title={
+                        approach.reading?.speechKey === 'leaving-vineyard'
+                          ? 'Are you leaving the vineyard?'
+                          : gate.step === 5 && marker === 'red'
+                            ? 'You have left the winery. End the job.'
+                            : undefined
+                      }
                     />
                   ) : null}
                 </button>

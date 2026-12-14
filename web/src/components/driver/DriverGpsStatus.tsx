@@ -116,16 +116,25 @@ export default function DriverGpsStatus() {
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    load()
-      .catch((err) => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    async function run(first: boolean) {
+      if (first) setLoading(true);
+      try {
+        await load();
+        if (!cancelled) setError(null);
+      } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+      } finally {
+        if (!cancelled && first) setLoading(false);
+      }
+      if (!cancelled) timer = setTimeout(() => void run(false), 10_000);
+    }
+
+    void run(true);
     return () => {
       cancelled = true;
+      if (timer) clearTimeout(timer);
     };
   }, [load]);
 
@@ -151,18 +160,19 @@ export default function DriverGpsStatus() {
 
   const device = picture?.device ?? null;
   const age = device?.ageSeconds != null ? ageLabel(device.ageSeconds) : null;
+  const fetched = device?.polltime?.trim() || null;
+  const readAt = device?.gpstimeNz?.trim() || device?.gpstime?.trim() || null;
   const readLine = !device
     ? loading
       ? 'Checking the stored reading.'
       : '—'
     : device.found
       ? device.fresh
-        ? 'This is the last stored read for this IMEI, and it is current.'
+        ? `This is the latest GPS time for this IMEI.${fetched ? ` Fetched ${fetched}.` : ''}`
         : device.ageSeconds == null
-          ? 'This is the last stored read for this IMEI. Its age is not known yet.'
-          : `This is the last stored read for this IMEI. It was read ${age}.`
+          ? 'This is the latest stored GPS time for this IMEI. Its age is not known yet.'
+          : `The latest GPS time for this IMEI is ${readAt || 'stored'}, ${age}.${fetched ? ` The tracker was fetched ${fetched}.` : ''}`
       : 'There is no stored read for this IMEI.';
-  const readAt = device?.gpstimeNz?.trim() || device?.gpstime?.trim() || null;
   const place = picture?.place ?? null;
   const where = place ? whereText(place) : device?.location?.trim() || null;
   const address = place && device?.location?.trim() && device.location.trim() !== where ? device.location.trim() : null;

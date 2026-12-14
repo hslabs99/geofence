@@ -109,7 +109,16 @@ export const GATE_SPEECH_SCENARIOS = [
     label: 'Red step 3',
     place: 'You have left the vineyard',
     speech: 'You have left the vineyard',
-    note: 'Played when the truck has left the vineyard. The reminder to head for the winery stays silent.',
+    note: 'Played when the truck has left the vineyard. The reminder to head for the winery stays silent. Also played when a hard visit ends before Arrive vineyard is tapped.',
+  },
+  {
+    key: 'leaving-vineyard',
+    alert: 'amber',
+    step: 0,
+    label: 'Leaving vineyard',
+    place: 'Are you leaving the vineyard?',
+    speech: 'Are you leaving the vineyard?',
+    note: 'Played when the truck has been inside the vineyard and moves into the soft band before Arrive vineyard is tapped. It does not save a step.',
   },
   {
     key: 'amber-4',
@@ -216,7 +225,10 @@ export function parseGapSeconds(value: number): number {
   return value;
 }
 
-/** Amber is the soft (yellow) marker. Red step 3 and red step 5 speak only for a real fence exit. */
+/**
+ * Amber is the soft (yellow) marker. Red step 3 and red step 5 speak only for a real fence exit.
+ * leaving-vineyard is step 0, so this lookup never selects it. The phone passes that key itself.
+ */
 export function gateSpeechKey(
   step: 2 | 3 | 4 | 5 | null | undefined,
   alert: 'yellow' | 'red' | null | undefined,

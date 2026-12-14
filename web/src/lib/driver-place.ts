@@ -19,6 +19,7 @@ export type PlaceAlert = {
 const OUTSIDE_FENCE = 'outside fence';
 const PLACE_PREFIX = 'geodata-driver-place:';
 const ALERT_PREFIX = 'geodata-driver-place-alert:';
+const LEAVE_PREFIX = 'geodata-driver-winery-leave:';
 
 export function fenceTokens(raw: string | null | undefined): string[] {
   if (!raw) return [];
@@ -73,6 +74,32 @@ export function resolveDriverPlace(
 export function placeIdentity(place: DriverPlace): string {
   if (place.kind === 'none' || !place.name) return 'none';
   return `${place.kind}:${place.name.trim().toLowerCase()}`;
+}
+
+/**
+ * The newest rows are no longer at a winery, and the place before that streak was a winery.
+ * `at` is the first row of the current streak, so one departure speaks once.
+ * A leave older than notBefore stays quiet.
+ */
+export function wineryLeaveFromTrack(
+  rowsNewestFirst: { place: DriverPlace; at: string }[],
+  notBefore: string,
+): { name: string; at: string } | null {
+  const latest = rowsNewestFirst[0];
+  if (!latest || (latest.place.kind === 'winery' && latest.place.name)) return null;
+  const here = placeIdentity(latest.place);
+  let leaveAt = latest.at.trim();
+  for (let i = 1; i < rowsNewestFirst.length; i += 1) {
+    const row = rowsNewestFirst[i];
+    if (placeIdentity(row.place) === here) {
+      const at = row.at.trim();
+      if (at && (!leaveAt || at < leaveAt)) leaveAt = at;
+      continue;
+    }
+    if (row.place.kind !== 'winery' || !row.place.name || !leaveAt || leaveAt < notBefore) return null;
+    return { name: row.place.name, at: leaveAt };
+  }
+  return null;
 }
 
 /** The truck was in or near a winery, and that place is no longer the current one. */
@@ -154,6 +181,10 @@ export function writePlaceAlert(who: string, alert: PlaceAlert): void {
   }
 }
 
+export function wineryLeaveToken(who: string): string {
+  return `${LEAVE_PREFIX}${who.trim().toLowerCase()}`;
+}
+
 export function clearPlaceAlert(who: string): void {
   if (!who.trim()) return;
   try {
@@ -168,7 +199,7 @@ export function clearAllDriverPlaceMemory(): void {
     const keys: string[] = [];
     for (let i = 0; i < sessionStorage.length; i += 1) {
       const key = sessionStorage.key(i);
-      if (key && (key.startsWith(PLACE_PREFIX) || key.startsWith(ALERT_PREFIX))) keys.push(key);
+      if (key && (key.startsWith(PLACE_PREFIX) || key.startsWith(ALERT_PREFIX) || key.startsWith(LEAVE_PREFIX))) keys.push(key);
     }
     for (const key of keys) sessionStorage.removeItem(key);
   } catch {

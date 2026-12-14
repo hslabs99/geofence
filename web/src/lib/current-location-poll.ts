@@ -437,30 +437,71 @@ async function writeLog(stage: string, details: Record<string, unknown>): Promis
  * The GPS time did not move, so no new row is written. The fetch clock on the
  * latest row is moved to this poll so the driver app can see we just checked.
  */
-async function stampFetchedTime(rows: { truckId: string; battery: string | null }[], polltime: string): Promise<void> {
+async function stampFetchedTime(rows: { truckId: string; imei: string; battery: string | null }[], polltime: string): Promise<void> {
   const truckIds: string[] = [];
   const batteries: string[] = [];
+  const imeis: string[] = [];
+  const imeiBatteries: string[] = [];
   for (const row of rows) {
     const truckId = row.truckId.trim();
-    if (!truckId) continue;
-    truckIds.push(truckId);
-    batteries.push(row.battery ?? '');
+    const imei = row.imei.trim();
+    if (truckId) {
+      truckIds.push(truckId);
+      batteries.push(row.battery ?? '');
+    }
+    if (imei) {
+      imeis.push(imei);
+      imeiBatteries.push(row.battery ?? '');
+    }
   }
-  if (truckIds.length === 0) return;
-  await execute(
-    `UPDATE tbl_current_locations AS loc
-     SET polltime = $3,
-         battery = COALESCE(NULLIF(src.battery, ''), loc.battery)
-     FROM (
-       SELECT DISTINCT ON (lower(btrim(c.truck_id))) c.id, incoming.battery
-       FROM tbl_current_locations c
-       JOIN unnest($1::text[], $2::text[]) AS incoming(truck_key, battery)
-         ON lower(btrim(c.truck_id)) = lower(btrim(incoming.truck_key))
-       ORDER BY lower(btrim(c.truck_id)), c.id DESC
-     ) src
-     WHERE loc.id = src.id`,
-    [truckIds, batteries, polltime],
-  );
+  if (truckIds.length > 0) {
+    await execute(
+      `UPDATE tbl_current_locations AS loc
+       SET polltime = $3,
+           battery = COALESCE(NULLIF(src.battery, ''), loc.battery)
+       FROM (
+         SELECT DISTINCT ON (lower(btrim(c.truck_id))) c.id, incoming.battery
+         FROM tbl_current_locations c
+         JOIN unnest($1::text[], $2::text[]) AS incoming(truck_key, battery)
+           ON lower(btrim(c.truck_id)) = lower(btrim(incoming.truck_key))
+         ORDER BY lower(btrim(c.truck_id)), c.gpstime_nz DESC NULLS LAST, c.id DESC
+       ) src
+       WHERE loc.id = src.id`,
+      [truckIds, batteries, polltime],
+    );
+  }
+  if (imeis.length > 0) {
+    await execute(
+      `UPDATE tbl_current_locations AS loc
+       SET polltime = $3,
+           battery = COALESCE(NULLIF(src.battery, ''), loc.battery)
+       FROM (
+         SELECT DISTINCT ON (btrim(c.imei)) c.id, incoming.battery
+         FROM tbl_current_locations c
+         JOIN unnest($1::text[], $2::text[]) AS incoming(imei, battery)
+           ON btrim(c.imei) = incoming.imei
+          AND incoming.imei <> ''
+         ORDER BY btrim(c.imei), c.gpstime_nz DESC NULLS LAST, c.id DESC
+       ) src
+       WHERE loc.id = src.id`,
+      [imeis, imeiBatteries, polltime],
+    );
+  }
+}
+
+let locationFlight: Promise<{ inserted: number; summary: string }> | null = null;
+
+/**
+ * One location poll. A second call while that poll is running waits for it
+ * instead of reporting that nothing was read.
+ */
+export function pollCurrentLocationsOnce(): Promise<{ inserted: number; summary: string }> {
+  if (locationFlight) return locationFlight;
+  const run = pollCurrentLocationsWork().finally(() => {
+    if (locationFlight === run) locationFlight = null;
+  });
+  locationFlight = run;
+  return run;
 }
 
 /** One jimi.user.device.list call. Location polls reuse the result until the next refresh. */
@@ -512,11 +553,8 @@ async function refreshDeviceListInner(): Promise<{ count: number; summary: strin
 }
 
 /** One poll: cached trucks, one jimi.device.location.get call, then one inserted row per truck whose GPS time moved. */
-export async function pollCurrentLocationsOnce(): Promise<{ inserted: number; summary: string }> {
+async function pollCurrentLocationsWork(): Promise<{ inserted: number; summary: string }> {
   const s = state();
-  if (s.inFlight) {
-    return { inserted: 0, summary: 'Skipped: previous poll still running' };
-  }
   s.inFlight = true;
   s.lastPollStartedAtMs = Date.now();
   const polltime = pollClock();
@@ -581,7 +619,7 @@ export async function pollCurrentLocationsOnce(): Promise<{ inserted: number; su
 
     let inserted = 0;
     let skipped = 0;
-    const unchangedTrucks: { truckId: string; battery: string | null }[] = [];
+    const unchangedTrucks: { truckId: string; imei: string; battery: string | null }[] = [];
     const pending: {
       truckId: string;
       imei: string | null;
@@ -598,7 +636,7 @@ export async function pollCurrentLocationsOnce(): Promise<{ inserted: number; su
       const previous = storedGps.get(truckId.toLowerCase());
       if (storedGps.has(truckId.toLowerCase()) && !gpsTimeIsNewer(fix.gpsTime, previous)) {
         skipped += 1;
-        unchangedTrucks.push({ truckId, battery: fix.battery });
+        unchangedTrucks.push({ truckId, imei: fix.imei.trim(), battery: fix.battery });
         continue;
       }
       pending.push({
@@ -1150,7 +1188,7 @@ export async function driverGpsFreshness(input: {
                 END AS age_seconds
          FROM tbl_current_locations
          WHERE btrim(imei) = $1
-         ORDER BY id DESC
+         ORDER BY gpstime_nz DESC NULLS LAST, id DESC
          LIMIT 1`,
         [imei],
       )

@@ -248,8 +248,9 @@ async function seedGateSpeech(): Promise<void> {
        ON CONFLICT (scenario) DO NOTHING`,
       [row.key, row.speech],
     );
-    if (inserted > 0 && (row.key === 'red-5' || row.key === 'red-fail-start')) {
-      const source = row.key === 'red-5' ? 'red-3' : 'red-5';
+    const settingSource = row.key === 'red-5' ? 'red-3' : row.key === 'red-fail-start' ? 'red-5' : row.key === 'leaving-vineyard' ? 'amber-2' : null;
+    if (inserted > 0 && settingSource) {
+      const source = settingSource;
       await execute(
         `UPDATE tbl_gate_speech AS dest
          SET chime = src.chime,
@@ -265,23 +266,24 @@ async function seedGateSpeech(): Promise<void> {
     }
   }
   try {
-    await ensureFailStartSpeech();
+    await ensureSpokenClip('red-fail-start');
   } catch {
     /* The row is already saved. A later generate still builds the chime and the text. */
   }
 }
 
-/** Records the fail-to-start line once, using the same voice as the other gates. A chime still plays if the voice call does not. */
-async function ensureFailStartSpeech(): Promise<void> {
+/** Records one new gate line once, using the same voice as the other gates. A chime still plays if the voice call does not. */
+async function ensureSpokenClip(key: GateSpeechKey): Promise<void> {
   const rows = await query<{ bytes: number | null; speech_text: string | null; sound: string | null }>(
     `SELECT COALESCE(octet_length(audio), 0)::int AS bytes, speech_text, sound
-     FROM tbl_gate_speech WHERE scenario = 'red-fail-start'`,
+     FROM tbl_gate_speech WHERE scenario = $1`,
+    [key],
   );
   const row = rows[0];
   if (!row || Number(row.bytes) > 0) return;
   const sound = storedSound(row.sound);
   if (sound === 'off' || sound === 'chime') {
-    await ensureAlertAudio('red-fail-start');
+    await ensureAlertAudio(key);
     return;
   }
   const speech = row.speech_text?.trim() || '';
@@ -302,9 +304,9 @@ async function ensureFailStartSpeech(): Promise<void> {
     `UPDATE tbl_gate_speech
      SET spoken_text = $2, spoken_prompt = $3, spoken_voice = $4, audio = $5, generated_at = (clock_timestamp() AT TIME ZONE 'UTC')
      WHERE scenario = $1 AND audio IS NULL`,
-    ['red-fail-start', speech, gateSpeechInstructions(prompt, accent), voice, audio],
+    [key, speech, gateSpeechInstructions(prompt, accent), voice, audio],
   );
-  await ensureAlertAudio('red-fail-start');
+  await ensureAlertAudio(key);
 }
 
 export type GateSpeechSettings = {
@@ -464,6 +466,13 @@ export async function getGateSpeechPlayback(key: GateSpeechKey): Promise<{
   gapSeconds: number;
 }> {
   await ensureGateSpeechSchema();
+  if (key === 'leaving-vineyard') {
+    try {
+      await ensureSpokenClip(key);
+    } catch {
+      /* The arrival clips do not wait on this. The next leaving alert can record the line. */
+    }
+  }
   const rows = await query<{
     chime: string | null;
     bytes: number | null;

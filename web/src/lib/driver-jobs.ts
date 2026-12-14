@@ -538,6 +538,224 @@ export function gateFenceFacts(job: FenceGpsJob, step: number): GateFenceFacts |
   };
 }
 
+/** Soft and hard fence clocks for one place. The live track and the job summary share these. */
+export type GateSummaryTimes = {
+  softAt: string | null;
+  hardAt: string | null;
+};
+
+/** Fence crossings the GPS track has already made, including gates the driver has not tapped. */
+export type GateSummaryTrack = {
+  vineyardEnter: GateSummaryTimes;
+  vineyardLeave: GateSummaryTimes;
+  wineryEnter: GateSummaryTimes;
+  wineryLeave: GateSummaryTimes;
+};
+
+export type GateSummaryMoment = {
+  event: string;
+  /** HH:MM:SS from the stored clock. The date is not shown. */
+  time: string;
+};
+
+/** One gate on the real-time job summary. Final is the time sent on to analytics. */
+export type GateJobSummary = {
+  step: number;
+  title: string;
+  gps: GateSummaryMoment[];
+  /** Empty when the driver has not tapped this gate. */
+  driver: GateSummaryMoment | null;
+  /** HH:MM:SS sent to analytics. Empty until the gate is recorded. */
+  finalTime: string | null;
+  /** Which clock Final uses. Empty until the gate is recorded. */
+  using: 'gps' | 'tap' | null;
+};
+
+const REWIND_FENCE_LABELS = [
+  'Enter the vineyard fence',
+  'Leave the vineyard fence',
+  'Enter the winery fence',
+  'Leave the winery fence',
+];
+
+const SELECTED_NOW_LABELS = [
+  'Arrive where you are now',
+  'Depart where you are now',
+  'End the job now',
+  'Start where you are now',
+];
+
+const GPS_START_LABELS = ['Start when you left the winery', 'Start when you started driving'];
+
+export type GateChoiceEvent = {
+  at: string;
+  kind: string;
+  title: string;
+  detail: string | null;
+};
+
+/** The click note that records a wind-back or a tap of now. Declines are ignored. */
+export function gateChoiceDetail(events: GateChoiceEvent[], step: number, storedAt: string | null): string | null {
+  const rows = events.filter((event) => event.kind === 'click' && event.title.startsWith(`Step ${step} ·`));
+  const chosen = rows.find((event) => /Tapped \d{4}-\d{2}-\d{2}/.test(event.detail ?? ''));
+  if (chosen?.detail?.trim()) return chosen.detail.trim();
+  const same = storedAt ? rows.find((event) => event.at.trim() === storedAt) : null;
+  return same?.detail?.trim() || null;
+}
+
+type GateElection = 'fence' | 'now' | 'gps-start' | null;
+
+function electionFromDetail(detail: string | null): GateElection {
+  if (!detail) return null;
+  if (REWIND_FENCE_LABELS.some((label) => detail.includes(label))) return 'fence';
+  if (SELECTED_NOW_LABELS.some((label) => detail.includes(label))) return 'now';
+  if (GPS_START_LABELS.some((label) => detail.includes(label))) return 'gps-start';
+  return null;
+}
+
+function tapFromDetail(detail: string | null): string | null {
+  const match = detail?.match(/Tapped (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/);
+  return match?.[1] ?? null;
+}
+
+function storedClick(job: FenceGpsJob, step: number): string | null {
+  const gate = DRIVER_GATES.find((item) => item.step === step);
+  if (!gate) return null;
+  const value = job[gate.key];
+  const stamp = value?.trim() ?? '';
+  return stamp || null;
+}
+
+/** HH:MM:SS from a stored clock. The date stays off the summary. */
+function clockOnly(stamp: string | null | undefined): string | null {
+  const match = stamp?.match(/(\d{2}:\d{2}:\d{2})/);
+  return match?.[1] ?? null;
+}
+
+function moment(event: string, stamp: string | null | undefined): GateSummaryMoment | null {
+  const time = clockOnly(stamp);
+  if (!time) return null;
+  return { event, time };
+}
+
+function fenceMoments(times: GateSummaryTimes | null | undefined, softEvent: string, hardEvent: string): GateSummaryMoment[] {
+  const rows: GateSummaryMoment[] = [];
+  const soft = moment(softEvent, times?.softAt);
+  const hard = moment(hardEvent, times?.hardAt);
+  if (soft) rows.push(soft);
+  if (hard) rows.push(hard);
+  return rows;
+}
+
+function storedFenceTimes(job: FenceGpsJob, step: number): GateSummaryTimes {
+  if (step === 2) return { softAt: job.step_2_soft_gps, hardAt: job.step_2_hard_gps };
+  if (step === 3) return { softAt: job.step_3_soft_gps, hardAt: job.step_3_hard_gps };
+  if (step === 4) return { softAt: job.step_4_soft_gps, hardAt: job.step_4_hard_gps };
+  if (step === 5) return { softAt: null, hardAt: job.step_5_hard_gps };
+  return { softAt: null, hardAt: null };
+}
+
+function crossingTimes(job: FenceGpsJob, step: number, track: GateSummaryTrack | null): GateSummaryTimes {
+  const stored = storedFenceTimes(job, step);
+  const fromTrack =
+    step === 2 ? track?.vineyardEnter : step === 3 ? track?.vineyardLeave : step === 4 ? track?.wineryEnter : step === 5 ? track?.wineryLeave : null;
+  // A saved gate keeps the fence clocks stored with that tap. A gate the driver has not
+  // tapped yet still shows the crossing the live track has already seen.
+  if (storedClick(job, step) && (stored.softAt || stored.hardAt)) return stored;
+  if (fromTrack?.softAt || fromTrack?.hardAt) return fromTrack;
+  return stored;
+}
+
+function gpsMoments(job: FenceGpsJob, step: number, detail: string | null, track: GateSummaryTrack | null): GateSummaryMoment[] {
+  const click = storedClick(job, step);
+  if (step === 1) {
+    if (detail?.includes('left the winery')) {
+      const left = moment('Left winery', click);
+      return left ? [left] : [];
+    }
+    if (detail?.includes('started driving')) {
+      const drive = moment('Started driving', click);
+      return drive ? [drive] : [];
+    }
+    const fence = gateFence(job, 1);
+    if (fence === 'hard') {
+      const hard = moment('Hard fence', click);
+      return hard ? [hard] : [];
+    }
+    if (fence === 'soft') {
+      const soft = moment('Soft fence', click);
+      return soft ? [soft] : [];
+    }
+    return [];
+  }
+  const times = crossingTimes(job, step, track);
+  if (step === 5) {
+    const hard = moment('Hard fence', times.hardAt);
+    return hard ? [hard] : [];
+  }
+  return fenceMoments(times, 'Soft fence', 'Hard fence');
+}
+
+function tapIsAfterLeave(tap: string, times: GateSummaryTimes): boolean {
+  const marks = [times.softAt, times.hardAt].map((stamp) => stamp?.trim() || '').filter(Boolean);
+  if (!tap || marks.length === 0) return false;
+  return marks.every((stamp) => stamp < tap);
+}
+
+function driverMoment(
+  job: FenceGpsJob,
+  step: number,
+  election: GateElection,
+  detail: string | null,
+  track: GateSummaryTrack | null,
+): GateSummaryMoment | null {
+  const click = storedClick(job, step);
+  if (!click) return null;
+  const tapStamp = tapFromDetail(detail) ?? click;
+  const time = clockOnly(tapStamp);
+  if (!time) return null;
+  if (election === 'fence' || election === 'gps-start') return { event: 'Windback tap', time };
+  if (election === 'now') return { event: 'Now', time };
+  const leave = step === 3 || step === 5 ? crossingTimes(job, step, track) : null;
+  if (leave && tapIsAfterLeave(tapStamp, leave)) return { event: 'Outside', time };
+  const facts = gateFenceFacts(job, step);
+  if (facts?.kind === 'manual' || (step === 1 && gateFence(job, 1) === 'manual')) {
+    return { event: facts?.awayGps || job.step_1_away_gps ? 'Outside' : 'No GPS', time };
+  }
+  if (facts?.kind === 'soft' || (step === 1 && gateFence(job, 1) === 'soft')) return { event: 'Soft fence', time };
+  if (facts?.kind === 'hard' || (step === 1 && gateFence(job, 1) === 'hard')) return { event: 'Hard fence', time };
+  return { event: 'Tap', time };
+}
+
+/**
+ * GPS fence crossings, the driver's tap, and the time analytics will keep.
+ * A gate the driver has not tapped still shows a fence the truck has already crossed.
+ * Wind-back is taken from the job log. A stored hard flag is not treated as the truck
+ * still being inside when the tap is after the fence leave.
+ */
+export function gateJobSummaries(
+  job: FenceGpsJob,
+  choiceByStep?: ReadonlyMap<number, string | null> | null,
+  track?: GateSummaryTrack | null,
+): GateJobSummary[] {
+  return DRIVER_GATES.map((gate) => {
+    const click = storedClick(job, gate.step);
+    const detail = choiceByStep?.get(gate.step) ?? null;
+    const election = electionFromDetail(detail);
+    const gps = gpsMoments(job, gate.step, detail, track ?? null);
+    const finalTime = clockOnly(click);
+    const usingGps = Boolean(finalTime && gps.some((row) => row.time === finalTime));
+    return {
+      step: gate.step,
+      title: gate.title,
+      gps,
+      driver: driverMoment(job, gate.step, election, detail, track ?? null),
+      finalTime,
+      using: finalTime ? (usingGps ? 'gps' : 'tap') : null,
+    };
+  });
+}
+
 /** Hover text: button time, soft GPS, hard GPS, and the gap between them. */
 export function gateFenceHover(job: FenceGpsJob, step: number): string | null {
   const facts = gateFenceFacts(job, step);
